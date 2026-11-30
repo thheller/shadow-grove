@@ -1014,11 +1014,13 @@
 
 (set! js/shadow.grove.components -handle-error-state!
   (fn [^ManagedComponent component ex]
-    ;; make it retry next render no matter what
-    (.set-render-required! component)
-
     (ap/update! (.-root component)
       (<< [:div (.. component -config -component-name) " failed to run properly!"]))
+
+    ;; make it retry on the next real update/hot-reload, not immediately if tearing
+    ;; down the failed children above invalidated this component
+    (.set-render-required! component)
+    (.unschedule! component)
 
     (js/console.error "component failed run properly!" component)
     (js/console.error ex)

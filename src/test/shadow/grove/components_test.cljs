@@ -775,3 +775,93 @@
     (is (= "val=1" (.-textContent root)))
     (sg/render rt-ref root (ui-no-slots 2))
     (is (= "val=2" (.-textContent root)))))
+
+;; child mount effect and unmount cleanup invalidating a parent slot during parent render
+
+(defc ui-child-invalidates-parent [^:stable state-ref]
+  (effect :mount [_]
+    (swap! state-ref assoc :tick 1 :extra "mounted")
+    (fn []
+      (swap! state-ref assoc :tick nil :extra "unmounted")))
+  (render "child"))
+
+(defc ui-parent-with-child-effect [^:stable state-ref]
+  (bind {:keys [page extra]} (sg/watch state-ref))
+  (bind title (str "page=" page))
+  (render
+    (<< [:div title ":" extra ":"
+         (sg/suspense {:fallback "loading" :timeout 0}
+           (if (= :child page)
+             (ui-child-invalidates-parent state-ref)
+             "other"))])))
+
+(deftest test-child-effect-and-cleanup-invalidate-parent-during-render
+  (let [{:keys [root rt-ref]} (make-env ::child-effect-parent)
+        state-ref (atom {:page :other :tick nil :extra "init"})]
+
+    (async done
+      (run-steps done
+        [(fn []
+           (sg/render rt-ref root (ui-parent-with-child-effect state-ref))
+           (is (= "page=:other:init:other" (.-textContent root))))
+
+         ;; mounting child invalidates parent's slot 0 during parent's ap/update!
+         (fn [] (swap! state-ref assoc :page :child))
+         (fn []
+           (is (= 1 (:tick @state-ref)))
+           (is (= "page=:child:mounted:child" (.-textContent root))))
+
+         ;; unmounting child runs cleanup which invalidates parent's slot 0 during parent's ap/update!
+         (fn [] (swap! state-ref assoc :page :other))
+         (fn []
+           (is (nil? (:tick @state-ref)))
+           (is (= "page=:other:unmounted:other" (.-textContent root))))
+
+         ;; mount and unmount again to make sure parent scheduling stayed intact
+         (fn [] (swap! state-ref assoc :page :child))
+         (fn []
+           (is (= 1 (:tick @state-ref)))
+           (is (= "page=:child:mounted:child" (.-textContent root))))]))))
+
+;; failing component must clear dirty state and unschedule instead of spinning
+
+(defc ui-failing-comp [^:stable state-ref]
+  (bind {:keys [boom? label]} (sg/watch state-ref))
+  (render
+    (when boom?
+      (throw (js/Error. "boom")))
+    (str "ok:" label)))
+
+(deftest test-failing-component-unschedules
+  (let [{:keys [root rt-ref]} (make-env ::failing-comp)
+        state-ref (atom {:boom? false :label "a"})
+        errors (atom [])
+        orig-handler comp/handle-error-state!]
+
+    (set! comp/handle-error-state!
+      (fn [c ex]
+        (swap! errors conj (.-message ex))))
+
+    (async done
+      (-> (js/Promise.resolve nil)
+          (.then (fn []
+                   (sg/render rt-ref root (ui-failing-comp state-ref))
+                   (is (= "ok:a" (.-textContent root)))
+                   (wait)))
+          (.then (fn []
+                   (swap! state-ref assoc :boom? true)
+                   (wait)))
+          (.then (fn []
+                   (is (= ["boom"] @errors))
+                   ;; scheduler work-set must be empty after the error
+                   (let [^sg/RootScheduler sched (::sg/scheduler @rt-ref)]
+                     (is (= 0 (.-size (.-work-set sched)))))
+                   ;; recovering on a later valid update works cleanly
+                   (swap! state-ref assoc :boom? false :label "b")
+                   (wait)))
+          (.then (fn []
+                   (is (= ["boom"] @errors))
+                   (is (= "ok:b" (.-textContent root)))))
+          (.finally (fn []
+                      (set! comp/handle-error-state! orig-handler)
+                      (done)))))))

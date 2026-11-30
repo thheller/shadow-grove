@@ -502,7 +502,9 @@
                 ;; stores value(s) and makes others dirty if actually updated
                 (.check-slot-value! this slot-config val)
 
-                (set! current-idx (inc current-idx))))
+                ;; only advance if nothing invalidated an earlier slot while running
+                (when (== current-idx idx)
+                  (set! current-idx (inc idx)))))
 
           (trace/component-run-slot-done this idx t))))
 
@@ -544,17 +546,13 @@
     js/undefined)
 
   (run-next! [^not-native this]
-    (let [slot-count (alength (.-slots config))
-          remaining (if (< current-idx slot-count)
-                      (bit-and dirty-slots (bit-shift-left -1 current-idx))
-                      0)]
-      (if (zero? remaining)
-        ;; all slots done
-        (do (set! current-idx slot-count)
-            (.component-render! this))
-        (let [next-idx (- 31 (js/Math.clz32 (bit-and remaining (- remaining))))]
-          (set! current-idx next-idx)
-          (.run-slot! this next-idx))))
+    (if (zero? dirty-slots)
+      ;; all slots done
+      (do (set! current-idx (alength (.-slots config)))
+          (.component-render! this))
+      (let [next-idx (- 31 (js/Math.clz32 (bit-and dirty-slots (- dirty-slots))))]
+        (set! current-idx next-idx)
+        (.run-slot! this next-idx)))
 
     js/undefined)
 
@@ -571,6 +569,14 @@
         (.run-next! this))
 
       (catch :default e
+        ;; clear pending state so the failed component doesn't stay stuck in the scheduler
+        ;; or spin in a loop on subsequent ticks
+        (set! dirty-slots (int 0))
+        (set! updated-slots (int 0))
+        (set! dirty-from-args (int 0))
+        (set! needs-render? false)
+        (set! current-idx (inc (alength (.-slots config))))
+        (.unschedule! this)
         (handle-error-state! this e)))
 
     js/undefined)
@@ -609,8 +615,17 @@
     ;; this guards against slots doing stuff when it is not their turn and is most likely a bug in implementation rather than user error
     (assert (zero? dirty-slots) "Got to render while slots are dirty")
     ;; (js/console.log "Component:render!" (.-component-name config) updated-slots needs-render? suspended? destroyed? this)
-    (let [did-render? needs-render?]
-      (when needs-render?
+    (let [did-render? needs-render?
+          done-idx (inc (alength (.-slots config)))]
+      (if-not did-render?
+        (do
+          (set! updated-slots (int 0))
+          (set! dirty-from-args (int 0))
+          ;; must keep this for work scheduling so it knows its done
+          (set! current-idx done-idx)
+          (.unschedule! this)
+          (gp/did-finish! scheduler this))
+
         (let [t (trace/component-render this updated-slots)
               _ (when-not (nil? ref-render)
                   (dotimes [idx (alength ref-render)]
@@ -619,6 +634,14 @@
 
           (set! rendered-args args)
           (set! needs-render? false)
+          (set! updated-slots (int 0))
+          (set! dirty-from-args (int 0))
+          ;; must be done before ap/update! and did-finish!: mounting/destroying
+          ;; children or suspense completion may run effects/cleanups that invalidate
+          ;; this component again. doing this after would clobber current-idx and
+          ;; drop the newly scheduled work
+          (set! current-idx done-idx)
+          (.unschedule! this)
 
           (ap/update! root frag)
 
@@ -626,21 +649,14 @@
             (dotimes [idx (alength ref-render)]
               (gp/-ref-after-render! (aget ref-render idx) component-env)))
 
-          (trace/component-render-done this t)))
+          (trace/component-render-done this t)
 
-      (set! updated-slots (int 0))
-      (set! dirty-from-args (int 0))
-
-      ;; must keep this for work scheduling so it knows its done
-      (set! current-idx (inc current-idx))
-
-      (gp/did-finish! scheduler this)
-      (.unschedule! this)
+          (when-not destroyed?
+            (gp/did-finish! scheduler this))))
 
       ;; only trigger dom effects when mounted
       ;; must be last, effects may invalidate this component again (e.g. swap! a watched atom)
-      ;; doing the bookkeeping above after that would skip the dirty slot and drop the scheduled work
-      (when dom-entered?
+      (when (and dom-entered? (not destroyed?))
         (.did-update! this did-render?))))
 
   (did-update! [this did-render?]
