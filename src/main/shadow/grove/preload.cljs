@@ -326,11 +326,19 @@
       (js/console.groupEnd))))
 
 
-;; FIXME: this needs some kind of garbage collection
-;; these will pile up quick and they potentially hold large structures
-;; want to hold on to quite a few so that fresh devtools don't start out empty
+(def tx-history-limit 100)
+(def trace-history-limit 100)
+
+(defn store-bounded [m id val limit]
+  (let [m (if (sorted? m) m (into (sorted-map) m))
+        m (assoc m id val)]
+    (loop [m m]
+      (if (<= (count m) limit)
+        m
+        (recur (dissoc m (key (first m))))))))
+
 (defonce tx-seq-ref (atom 0))
-(defonce tx-ref (atom {}))
+(defonce tx-ref (atom (sorted-map)))
 
 (defn count-tx-keys [tx-info key]
   (reduce-kv
@@ -759,13 +767,13 @@
         (swap! tx-seq-ref inc)
 
         report
-        (assoc report
-          ::m/tx-id tx-id
-          ::m/ts (js/Date.now))]
+        (-> report
+            (select-keys [::sg/app-id ::sg/event ::sg/fx ::sg/tx-info])
+            (assoc ::m/tx-id tx-id
+                   ::m/ts (js/Date.now)))]
 
-    ;; store so that devtools can query db diff on demand
-    ;; FIXME: should really garbage collect these at some point, they are going to pile up quick
-    (swap! tx-ref assoc tx-id report)
+    ;; store recent reports so that devtools can query db diff on demand
+    (swap! tx-ref store-bounded tx-id report tx-history-limit)
 
     ;; a tx can change tables the UI doesn't read, so it doesn't always cause a render
     (schedule-kv-push!)
@@ -822,7 +830,7 @@
   (swap! trace-id-seq inc))
 
 (defonce traces-ref
-  (atom {}))
+  (atom (sorted-map)))
 
 (def active-trace nil)
 
@@ -875,7 +883,7 @@
         {}
         @comp/components-ref))))
 
-(defn broadcast-trace [trace])
+(def broadcast-trace nil)
 
 (defn end-trace []
   (let [trace
@@ -884,7 +892,7 @@
             (add-components)
             (update :log vec))]
 
-    (swap! traces-ref assoc (:trace-id trace) trace)
+    (swap! traces-ref store-bounded (:trace-id trace) trace trace-history-limit)
 
     (set! active-trace nil)
 
@@ -893,7 +901,12 @@
 
     ;; sending snapshots can be done async. mostly to separate sending
     ;; from actual work done. tracing overhead so far is already too big
-    (js/setTimeout #(broadcast-trace trace) 25)))
+    (when broadcast-trace
+      (js/setTimeout
+        (fn []
+          (when-some [f broadcast-trace]
+            (f trace)))
+        25))))
 
 
 (set! js/shadow.grove.trace
@@ -1079,7 +1092,7 @@
            (reset! streams-ref #{})
            (reset! kv-subs-ref {})
            (set! impl/tx-reporter nil)
-           (set! broadcast-trace (fn [trace])))
+           (set! broadcast-trace nil))
 
          :on-welcome
          (fn []
@@ -1093,7 +1106,7 @@
 
 
            ;; FIXME: should the UI opt-in for these first?
-           (doseq [trace (vals @traces-ref)]
+           (doseq [[_ trace] (sort-by first @traces-ref)]
              (shared/relay-msg runtime
                {:op ::m/work-finished
                 ;; send to all runtimes matching query, so we do not have to keep that info replicated on this end
