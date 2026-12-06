@@ -382,10 +382,11 @@
       (if handler
         (handler component-env ev-map e origin)
 
-        ;; no handler, try parent
-        (if-some [parent (::event-target parent-env)]
-          (gp/handle-event! parent ev-map e origin)
-          (js/console.warn "event not handled" ev-id ev-map)))))
+        ;; no handler, try parent unless bubbling is explicitly disabled
+        (when-not (false? (:e/bubble? ev-map))
+          (if-some [parent (::event-target parent-env)]
+            (gp/handle-event! parent ev-map e origin)
+            (js/console.warn "event not handled" ev-id ev-map))))))
 
   gp/IScheduleWork
   (did-suspend! [this work-task]

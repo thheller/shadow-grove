@@ -398,7 +398,8 @@
             (get event-config ev-id))]
 
     (if-not handler
-      (unhandled-event-ex! ev-id ev origin)
+      (when-not (false? (:e/bubble? ev))
+        (unhandled-event-ex! ev-id ev origin))
 
       (try
         (let [tx-guard
