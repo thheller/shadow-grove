@@ -80,6 +80,15 @@
 
   (gp/-init-slot-ref *slot-provider* *slot-idx*))
 
+(defn slot-observed?
+  "true when the slot for `ref` has downstream consumers (render, another slot, or destructuring).
+   false for `(hook ...)` slots whose return value is ignored."
+  [^SlotRef ref]
+  (let [provider (.-provider ref)]
+    (if (satisfies? gp/IInspectSlot provider)
+      (gp/-slot-observed? provider (.-idx ref))
+      true)))
+
 ;; for slot providers other than components (custom managed nodes running user code)
 
 (defn slot-ref

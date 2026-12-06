@@ -33,6 +33,9 @@
   (-invalidate-slot! [this idx])
   (-init-slot-ref [this idx]))
 
+(defprotocol IInspectSlot
+  (-slot-observed? [this idx]))
+
 ;; (ref name) or (ref name init) in defc
 ;; init is evaluated once, when the component is constructed. (ref name) uses (volatile! nil),
 ;; same as sg/ref, for :dom/ref. if the init value implements IRefInit, -ref-init is called
@@ -49,10 +52,15 @@
 ;; ref values implementing this are notified around component renders
 ;; only called when the component actually renders, not when render was skipped
 ;; after-render is called right after the DOM update, which may still be offscreen (suspense)
-;; use effects for things that need the DOM to be in the document
+;; use IRefDidUpdate or effects for things that need the DOM to be in the document
 (defprotocol IRefRender
   (-ref-before-render! [this env])
   (-ref-after-render! [this env]))
+
+;; ref values implementing this are notified synchronously once the component's DOM has
+;; entered the document and after every subsequent update while mounted (before after-render effects)
+(defprotocol IRefDidUpdate
+  (-ref-did-update! [this env did-render?]))
 
 ;; just here so that working on components file doesn't cause hot-reload issues
 ;; with already constructed components

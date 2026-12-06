@@ -163,6 +163,8 @@
   (field ^array ref-values nil)
   ;; subset of ref-values implementing gp/IRefRender, nil when none do
   (field ^array ref-render nil)
+  ;; subset of ref-values implementing gp/IRefDidUpdate, nil when none do
+  (field ^array ref-did-update nil)
 
   ;; using maps here since not all slots are going to have refs/cleanup
   (field ^not-native slot-refs {})
@@ -228,7 +230,11 @@
           (when (satisfies? gp/IRefRender val)
             (when (nil? ref-render)
               (set! ref-render (array)))
-            (.push ref-render val)))))
+            (.push ref-render val))
+          (when (satisfies? gp/IRefDidUpdate val)
+            (when (nil? ref-did-update)
+              (set! ref-did-update (array)))
+            (.push ref-did-update val)))))
 
     (set! root (common/managed-root component-env))
     ;; all runnable slots start dirty
@@ -440,6 +446,15 @@
       (.schedule! this ::slot-invalidate!))
 
     js/undefined)
+
+  gp/IInspectSlot
+  (-slot-observed? [this idx]
+    (let [^SlotConfig sc (aget (.-slots config) idx)]
+      (boolean
+        (and sc
+             (or (.-affects-render? sc)
+                 (pos? (.-affects sc))
+                 (some? (.-check sc)))))))
 
   ;; FIXME: should have an easier way to tell shadow-cljs not to create externs for these
   Object
@@ -660,6 +675,10 @@
         (.did-update! this did-render?))))
 
   (did-update! [this did-render?]
+    (when-not (nil? ref-did-update)
+      (dotimes [idx (alength ref-did-update)]
+        (gp/-ref-did-update! (aget ref-did-update idx) component-env did-render?)))
+
     ;; FIXME: trace for these?
     (-kv-reduce
       after-render
