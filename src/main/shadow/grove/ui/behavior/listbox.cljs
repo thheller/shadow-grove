@@ -84,18 +84,45 @@
   (field selectable-fn)
   (field write-val-fn)
   (field anchor nil)
+  (field requested ::none)
+  (field prev-vec nil)
 
   (constructor [this ctx opts]
     (let [{:keys [key multiple? order selectable? set-val!]
            :or {multiple? (constantly false)
                 selectable? (constantly true)}} opts
+          st (:store ctx)
+          on-destroy (:on-destroy ctx)
           change (:change ctx)]
-      (set! store (:store ctx))
+      (set! store st)
       (set! sel-key key)
       (set! multiple-fn multiple?)
       (set! order-fn order)
       (set! selectable-fn selectable?)
-      (set! write-val-fn (or set-val! (fn [next-v details] (change key next-v details))))))
+      (set! write-val-fn (or set-val! (fn [next-v details] (change key next-v details))))
+      (set! prev-vec (.current-vec this))
+      (let [unsub (store/store-subscribe st
+                    (fn [{:keys [changed]}]
+                      (when (contains? changed sel-key)
+                        (let [cur (.current-vec this)]
+                          (when (not= cur prev-vec)
+                            (let [kept? (and (= (count cur) (count prev-vec))
+                                             (= (set cur) (set prev-vec)))
+                                  req requested]
+                              (set! prev-vec cur)
+                              (set! requested ::none)
+                              (when-not kept?
+                                (let [own? (and (not= req ::none)
+                                                (let [req-v (cond
+                                                              (multiple-fn) (vec (or req []))
+                                                              (some? req) [req]
+                                                              :else [])]
+                                                  (and (= (count req-v) (count cur))
+                                                       (= (set req-v) (set cur)))))]
+                                  (when (or (not own?) (empty? cur))
+                                    (set! anchor nil)))))))))
+                    {})]
+        (when on-destroy (on-destroy unsub)))))
 
   Object
   (current-vec [_]
@@ -115,40 +142,64 @@
   (-choose! [_ item-key details]
     (when (selectable-fn item-key)
       (let [next-v (if (multiple-fn) [item-key] item-key)]
-        (when (write-val-fn next-v details)
-          (set! anchor {:key item-key :base [item-key]})
-          true))))
+        (set! requested next-v)
+        (if (write-val-fn next-v details)
+          (do
+            (set! anchor {:key item-key :base [item-key]})
+            true)
+          (do
+            (set! requested ::none)
+            false)))))
 
   (-toggle-select! [this item-key details]
     (when (selectable-fn item-key)
       (if (multiple-fn)
         (let [next-v (math/toggle-key (.current-vec this) item-key)]
-          (when (write-val-fn next-v details)
-            (set! anchor {:key item-key :base next-v})
-            true))
+          (set! requested next-v)
+          (if (write-val-fn next-v details)
+            (do
+              (set! anchor {:key item-key :base next-v})
+              true)
+            (do
+              (set! requested ::none)
+              false)))
         (let [cur (get (store/store-get store) sel-key)
               next-v (if (= cur item-key) nil item-key)]
-          (when (write-val-fn next-v details)
-            (set! anchor (when (some? next-v) {:key item-key :base [item-key]}))
-            true)))))
+          (set! requested next-v)
+          (if (write-val-fn next-v details)
+            (do
+              (set! anchor (when (some? next-v) {:key item-key :base [item-key]}))
+              true)
+            (do
+              (set! requested ::none)
+              false))))))
 
   (-extend-select! [this to-key details]
     (let [{:keys [from additive?] :or {additive? true}} details]
       (if-not (multiple-fn)
         (when (selectable-fn to-key)
-          (write-val-fn to-key details))
+          (set! requested to-key)
+          (if (write-val-fn to-key details)
+            true
+            (do (set! requested ::none) false)))
         (let [ordered (vec (order-fn))
               anc (or anchor {:key (or from to-key) :base (.current-vec this)})
               next-v (math/range-selection ordered (:key anc) (:base anc) to-key
                        {:additive? additive? :selectable? selectable-fn})]
           (set! anchor anc)
-          (write-val-fn next-v details)))))
+          (set! requested next-v)
+          (if (write-val-fn next-v details)
+            true
+            (do (set! requested ::none) false))))))
 
   (-toggle-all! [this details]
     (when (multiple-fn)
       (let [avail (filterv selectable-fn (order-fn))
             next-v (math/toggle-all (.current-vec this) avail)]
-        (write-val-fn next-v details))))
+        (set! requested next-v)
+        (if (write-val-fn next-v details)
+          true
+          (do (set! requested ::none) false)))))
 
   (-reset-anchor! [_]
     (set! anchor nil)))
@@ -234,9 +285,10 @@
     (store/store-set! store {hi-key item-key})
     (when (some? item-key)
       (.scroll-to! this item-key)
-      (when (= focus-mode :real)
-        (when-let [el (element-fn slot item-key)]
-          (dom/move-focus! el {:prevent-scroll? true})))))
+      (let [fm (if (fn? focus-mode) (focus-mode) focus-mode)]
+        (when (= fm :real)
+          (when-let [el (element-fn slot item-key)]
+            (dom/move-focus! el {:prevent-scroll? true}))))))
 
   (-move! [this step]
     (let [items (p/-enabled-items this)
@@ -259,10 +311,13 @@
           (:key target)))))
 
   (-matches-part? [_ entry]
-    (let [q (query-fn)]
-      (if (str/blank? q)
+    (let [mode (filter-fn)]
+      (if (= mode :none)
         true
-        (math/match-query (filter-fn) q (item-label entry) (get-in entry [:props :keywords])))))
+        (let [q (query-fn)]
+          (if (str/blank? q)
+            true
+            (math/match-query mode q (item-label entry) (get-in entry [:props :keywords])))))))
 
   (-visible-items [this]
     (filterv #(p/-matches-part? this %) (dom/elements-in-order ctx slot)))

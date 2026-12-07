@@ -41,6 +41,9 @@ Shadow-Grove Adapter
 
 Headless Primitives (shadow.grove.ui.primitives.*)
 ├── switch                     role="switch", cancelable toggle
+├── checkbox                   Tri-state Checkbox (primitive) + Checkbox Group (group-primitive)
+├── toggle                     Pressed Toggle button (primitive) + roving Toggle Group (group-primitive)
+├── radio                      Radio Group (radiogroup/radio), roving focus, Arrow navigation
 ├── segmented-control          radiogroup/radio, roving focus, sliding indicator
 ├── tabs                       tablist/tab/tabpanel, automatic/manual activation, sliding indicator
 ├── collapsible                Single disclosure (primitive) + keyed multi/single Accordion (accordion-primitive)
@@ -49,6 +52,10 @@ Headless Primitives (shadow.grove.ui.primitives.*)
 ├── dialog                     Modal Dialog (primitive), Alert Dialog (alert-primitive), Slide-over Drawer (drawer-primitive)
 ├── popover                    Anchored Popover (primitive) + Hover/Focus Tooltip (tooltip-primitive)
 ├── select                     Single Select & Searchable Multi-Select Combobox (200+ items, 0-rerender highlight)
+├── listbox                    Standalone Listbox (virtual or roving focus, single/multi-select, typeahead)
+├── combobox                   Searchable Combobox (popup or :inline? true, :filter, :auto-highlight?, :create)
+├── autocomplete               Free-text Autocomplete (:inline-complete?, :open-on-focus?, :submit-on-select?)
+├── field                      Form Field (primitive: label/control/description/error + bindFoundControl) & Fieldset (fieldset-primitive)
 └── toast                      Persistent Top-Layer Toast manager + viewport-primitive (stays above modals)
 ```
 
@@ -276,16 +283,12 @@ When reading a primitive under `node_modules/@ui-sdk/core/dist/components/<name>
 | Primitive | Composes Existing `shadow.grove.ui` Behaviors | Additional Foundation Needed | Typical Use Cases |
 | --- | --- | --- | --- |
 | **`menu` / `context-menu`** | `popup` (`:popover` / `:select` preset) + `listbox` (`focus: :real`) + `roving` | Submenu hover-intent triangle (optional) | Table row action menus, right-click context menus, overflow tool menus |
-| **`checkbox` / `checkbox-group`** | `store` + `listbox/create-selection` | None (pure `store` + `:indeterminate` via `store/checked-attrs`) | Bulk table row selection, multi-option settings, permission matrices |
-| **`radio-group`** | `roving/create-roving-focus` | None (nearly identical to `segmented-control` without sliding pill) | Settings forms, plan/billing selectors, single-choice surveys |
-| **`field` / `label`** | `store` (`id` aliasing, `aria-describedby`, `aria-invalid`) | None | Accessible form fields with validation messages, hints, and error links |
 | **`command` (⌘K palette)** | `dialog` + `listbox` (fuzzy filter, live `:highlighted`) | Global shortcut helper (tiny `keydown` listener) | Command palettes, global quick-jump navigation, fuzzy action search |
 | **`color-picker`** | `slider` (1D hue/alpha) + `math/clamp` | 2D pointer area drag (`foundation/direct-manipulation` + `foundation/color` HSV/RGB conversions) | Theme editors, design canvases, brand/palette pickers |
 | **`date-picker` / `calendar`** | `popup` + `roving` (`:orientation :both` 2D grid) | Pure CLJS calendar grid math (`foundation/date`) | Scheduling inputs, booking forms, custom date-range filters for charts |
 | **`toolbar`** | `roving/create-roving-focus` | None | Rich-text formatting bars, data table and chart action toolbars |
 | **`tree`** | `roving` + `listbox/create-selection` + `collapsible` | Tree-node expand/collapse + Left/Right parent/child navigation | File explorers, nested navigation sidebars, JSON/schema inspectors |
 | **`meter` / `progress`** | `store` + `math/value->percent` | None (~35 LOC) | Upload/task progress indicators, storage/quota gauges, health meters |
-| **`toggle` / `toggle-group`** | `roving` + `listbox/create-selection` | None (~60 LOC) | Text formatting toggles, multi-filter tag bars, view-mode switches |
 
 ---
 

@@ -85,6 +85,17 @@
             :trap-focus? false
             :shield? false
             :close-on-focus-out? false}
+   :combobox {:role "listbox"
+              :haspopup "listbox"
+              :modal? false
+              :positioned? true
+              :side :bottom
+              :align :start
+              :outside-press :pointerdown
+              :moves-focus? false
+              :trap-focus? false
+              :shield? false
+              :close-on-focus-out? false}
    :tooltip {:role "tooltip"
              :haspopup nil
              :modal? false
@@ -184,6 +195,7 @@
   (field arrow-slot)
   (field on-open-change-fn nil)
   (field on-show-fn nil)
+  (field contains-fn nil)
   (field content-el nil)
   (field backdrop-el nil)
   (field arrow-el nil)
@@ -223,6 +235,7 @@
       (set! arrow-slot a-slot)
       (set! on-open-change-fn on-open-change)
       (set! on-show-fn on-show)
+      (set! contains-fn (:contains? opts))
       (set! was-open? (boolean (:open? (store/store-get st))))
       (let [unsub-open
             (store/store-subscribe st
@@ -391,10 +404,11 @@
            :shield? (boolean (:shield? cfg))
            :outside-press (if (= :none (:outside-press cfg)) :none (:outside-press cfg))
            :active? (fn [] (:open? (store/store-get store)))
-           :contains? (fn [target _ev]
+           :contains? (fn [target ev]
                         (let [t (.trigger-el this)]
                           (or (dom/composed-contains? el target)
-                              (and t (dom/composed-contains? t target)))))
+                              (and t (dom/composed-contains? t target))
+                              (boolean (and contains-fn (contains-fn target ev))))))
            :on-escape (fn [^js e]
                         (.preventDefault e)
                         (p/-popup-dismiss! this :escape-key {:event e :focus? true}))

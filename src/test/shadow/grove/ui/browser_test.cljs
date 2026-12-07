@@ -9,16 +9,23 @@
     [shadow.grove.ui :as ui]
     [shadow.grove.ui.behavior.layers :as layers]
     [shadow.grove.ui.dom :as dom]
+    [shadow.grove.ui.primitives.autocomplete :as autocomplete]
+    [shadow.grove.ui.primitives.checkbox :as checkbox]
     [shadow.grove.ui.primitives.collapsible :as collapsible]
+    [shadow.grove.ui.primitives.combobox :as combobox]
     [shadow.grove.ui.primitives.dialog :as dialog]
+    [shadow.grove.ui.primitives.field :as field]
+    [shadow.grove.ui.primitives.listbox :as listbox]
     [shadow.grove.ui.primitives.number-input :as number-input]
     [shadow.grove.ui.primitives.popover :as popover]
+    [shadow.grove.ui.primitives.radio :as radio]
     [shadow.grove.ui.primitives.segmented-control :as segmented]
     [shadow.grove.ui.primitives.select :as select]
     [shadow.grove.ui.primitives.slider :as slider]
     [shadow.grove.ui.primitives.switch :as switch]
     [shadow.grove.ui.primitives.tabs :as tabs]
     [shadow.grove.ui.primitives.toast :as toast]
+    [shadow.grove.ui.primitives.toggle :as toggle]
     [shadow.grove.ui.store :as store]))
 
 ;; ============================================================================
@@ -1866,3 +1873,1060 @@
              (is (not (identical? js/document.body (dom/active-element))))
              (ui/close! combo)
              (wait-ms 50)))]))))
+
+;; ============================================================================
+;; 6. Newly Ported Primitives Acceptance & Parity Tests
+;; ============================================================================
+
+;; 6.1 Checkbox & Checkbox Group ----------------------------------------------
+
+(deftx toggle-cb! [{:keys [value]}]
+  [tx-env _ ctrl]
+  (if (get-in tx-env [:cb-test :locked?])
+    (do
+      (ui/cancel! ctrl)
+      tx-env)
+    (assoc-in tx-env [:cb-test :checked?] value)))
+
+(deftx set-cb-lock! [locked?]
+  [tx-env _ _]
+  (assoc-in tx-env [:cb-test :locked?] locked?))
+
+(defc ui-checkbox-harness [refs-atom]
+  (ref tri (ui/use checkbox/primitive {:default-checked? :indeterminate :name "agree" :value "yes"}))
+  (ref ro (ui/use checkbox/primitive {:default-checked? false :read-only? true}))
+  (ref dis (ui/use checkbox/primitive {:default-checked? true :disabled? true}))
+  (ref ctrl-cb (ui/use checkbox/primitive))
+  (bind {:keys [checked?]} (sg/kv-lookup :cb-test))
+  (hook (ui/sync! ctrl-cb {:checked? checked?}))
+  (event ::checkbox/checked-change [env ev ctrl]
+    (when (identical? ctrl ctrl-cb)
+      (sg/run-tx env (toggle-cb! ev) ctrl)))
+
+  (ref grp (ui/use checkbox/group-primitive {:default-value [:b]}))
+  (ref parent-cb (ui/use checkbox/primitive {:group grp :parent? true}))
+  (ref ch-a (ui/use checkbox/primitive {:group grp :value :a :disabled? true}))
+  (ref ch-b (ui/use checkbox/primitive {:group grp :value :b}))
+  (ref ch-c (ui/use checkbox/primitive {:group grp :value :c}))
+
+  (bind _ (swap! refs-atom assoc
+            :tri tri :ro ro :dis dis :ctrl-cb ctrl-cb
+            :grp grp :parent-cb parent-cb :ch-a ch-a :ch-b ch-b :ch-c ch-c))
+  (render
+    (<< [:div
+         ;; Tri-state checkbox + indicator + hidden input
+         [:button {:data-test "tri-btn" :ui/part [tri :root]}
+          (ui/when-present [tri :indicator]
+            (<< [:span {:data-test "tri-ind" :ui/part [tri :indicator]} "*"]))]
+         [:input {:data-test "tri-inp" :ui/part [tri :input]}]
+
+         ;; Read-only & disabled
+         [:button {:data-test "ro-btn" :ui/part [ro :root]} "RO"]
+         [:button {:data-test "dis-btn" :ui/part [dis :root]} "Dis"]
+
+         ;; Cancelable controlled checkbox
+         [:button {:data-test "ctrl-btn" :ui/part [ctrl-cb :root]} "Controlled"]
+
+         ;; Checkbox Group with parent + disabled child + enabled children
+         [:div {:data-test "cb-group" :ui/part [grp :group]}
+          [:button {:data-test "parent-cb" :ui/part [parent-cb :root]} "All"]
+          [:button {:data-test "ch-a" :ui/part [ch-a :root]} "A (disabled)"]
+          [:button {:data-test "ch-b" :ui/part [ch-b :root]} "B"]
+          [:button {:data-test "ch-c" :ui/part [ch-c :root]} "C"]]])))
+
+(deftest checkbox-tristate-cancel-and-group-test
+  (let [refs-atom (atom {})
+        {:keys [rt-ref q unmount!]} (mount-test! {:cb-test {:checked? false :locked? false}}
+                                      (ui-checkbox-harness refs-atom))]
+    (t/async done
+      (run-steps! done unmount!
+        [(fn []
+           (wait-ms 30))
+
+         (fn []
+           (let [^js tri (q "[data-test='tri-btn']")
+                 ^js tri-ind (q "[data-test='tri-ind']")
+                 ^js tri-inp (q "[data-test='tri-inp']")
+                 ^js ro (q "[data-test='ro-btn']")
+                 ^js dis (q "[data-test='dis-btn']")
+                 ^js parent-cb (q "[data-test='parent-cb']")
+                 ^js ch-a (q "[data-test='ch-a']")
+                 ^js ch-b (q "[data-test='ch-b']")
+                 ^js ch-c (q "[data-test='ch-c']")]
+             ;; 1. Tri-state initial :indeterminate
+             (is (= "checkbox" (.getAttribute tri "role")))
+             (is (= "mixed" (.getAttribute tri "aria-checked")))
+             (is (.hasAttribute tri "data-indeterminate"))
+             (is (some? tri-ind) ":indicator present when indeterminate")
+             (is (false? (.-checked tri-inp)))
+             (is (true? (.-indeterminate tri-inp)))
+
+             ;; Clicking from :indeterminate -> true
+             (.click tri)
+             (is (= "true" (.getAttribute tri "aria-checked")))
+             (is (.hasAttribute tri "data-checked"))
+             (is (true? (.-checked tri-inp)))
+             (is (false? (.-indeterminate tri-inp)))
+
+             ;; Clicking from true -> false (unmounts indicator)
+             (.click tri)
+             (is (= "false" (.getAttribute tri "aria-checked")))
+             (is (.hasAttribute tri "data-unchecked"))
+             (is (false? (.-checked tri-inp)))
+
+             ;; 2. Read-only and disabled block interactions
+             (is (= "true" (.getAttribute ro "aria-readonly")))
+             (.click ro)
+             (is (= "false" (.getAttribute ro "aria-checked")))
+             (is (true? (.-disabled dis)))
+             (.click dis)
+             (is (= "true" (.getAttribute dis "aria-checked")))
+
+             ;; 3. Cancelable controlled checkbox (step 1: click -> wait for deftx render)
+             (.click (q "[data-test='ctrl-btn']"))))
+
+         (fn []
+           (is (= "true" (.getAttribute (q "[data-test='ctrl-btn']") "aria-checked")))
+           (sg/run-tx! rt-ref (set-cb-lock! true))
+           (wait-ms 25))
+
+         (fn []
+           (let [^js parent-cb (q "[data-test='parent-cb']")
+                 ^js ch-a (q "[data-test='ch-a']")
+                 ^js ch-b (q "[data-test='ch-b']")
+                 ^js ch-c (q "[data-test='ch-c']")]
+             ;; Lock enabled -> next click must be vetoed
+             (.click (q "[data-test='ctrl-btn']"))
+             (wait-ms 25)))
+
+         (fn []
+           (let [^js parent-cb (q "[data-test='parent-cb']")
+                 ^js ch-a (q "[data-test='ch-a']")
+                 ^js ch-b (q "[data-test='ch-b']")
+                 ^js ch-c (q "[data-test='ch-c']")]
+             (is (= "true" (.getAttribute (q "[data-test='ctrl-btn']") "aria-checked"))
+                 "cancelable deftx vetoed checkbox toggle")
+
+             ;; 4. Group parent/child sync + aria-controls + disabled child preservation
+             (is (= "mixed" (.getAttribute parent-cb "aria-checked"))
+                 "parent is mixed when :b of (:a :b :c) is checked")
+             (is (= (str (.getAttribute ch-a "id") " "
+                         (.getAttribute ch-b "id") " "
+                         (.getAttribute ch-c "id"))
+                    (.getAttribute parent-cb "aria-controls"))
+                 "parent aria-controls references all child checkbox IDs")
+             ;; Clicking parent checks all enabled children (:b and :c) while leaving disabled :a unchecked
+             (.click parent-cb)
+             (is (= [:b :c] (ui/value (:grp @refs-atom))))
+             (is (= "false" (.getAttribute ch-a "aria-checked")))
+             (is (= "true" (.getAttribute ch-b "aria-checked")))
+             (is (= "true" (.getAttribute ch-c "aria-checked")))
+             ;; Parent is still mixed because disabled :a is unchecked,
+             ;; and clicking parent when allEnabledChecked is true unchecks all enabled!
+             (is (= "mixed" (.getAttribute parent-cb "aria-checked")))
+             (.click parent-cb)
+             (is (= [] (ui/value (:grp @refs-atom))))
+             (is (= "false" (.getAttribute parent-cb "aria-checked")))
+             (is (= "false" (.getAttribute ch-b "aria-checked")))
+             (is (= "false" (.getAttribute ch-c "aria-checked")))
+             (wait-ms 60)))
+
+         (fn []
+           (is (nil? (q "[data-test='tri-ind']")) "indicator unmounted cleanly after uncheck"))]))))
+
+;; 6.2 Toggle & Toggle Group --------------------------------------------------
+
+(defc ui-toggle-harness [veto-ref log-ref refs-atom]
+  (ref standalone (ui/use toggle/primitive {:default-pressed? false}))
+  (ref dis-foc (ui/use toggle/primitive {:disabled? true :focusable-when-disabled? true}))
+  (event ::toggle/pressed-change [_ {:keys [value]} ctrl]
+    (when (identical? ctrl standalone)
+      (swap! log-ref conj value)
+      (when @veto-ref
+        (ui/cancel! ctrl))))
+
+  (ref single-grp (ui/use toggle/group-primitive {:default-value [:left] :multiple? false :deselectable? false}))
+  (ref t-left (ui/use toggle/primitive {:group single-grp :value :left}))
+  (ref t-center (ui/use toggle/primitive {:group single-grp :value :center}))
+  (ref t-right (ui/use toggle/primitive {:group single-grp :value :right}))
+
+  (ref multi-grp (ui/use toggle/group-primitive {:default-value [] :multiple? true :orientation :vertical}))
+  (ref m-bold (ui/use toggle/primitive {:group multi-grp :value :bold}))
+  (ref m-italic (ui/use toggle/primitive {:group multi-grp :value :italic}))
+
+  (bind _ (swap! refs-atom assoc
+            :standalone standalone :single-grp single-grp :multi-grp multi-grp
+            :t-left t-left :t-center t-center :t-right t-right))
+  (render
+    (<< [:div
+         [:button {:data-test "tog-one" :ui/part [standalone :root]} "Pin"]
+         [:button {:data-test "tog-dis" :ui/part [dis-foc :root]} "DisFoc"]
+
+         [:div {:data-test "tog-sgrp" :ui/part [single-grp :group]}
+          [:button {:data-test "tog-left" :ui/part [t-left :root]} "Left"]
+          [:button {:data-test "tog-center" :ui/part [t-center :root]} "Center"]
+          [:button {:data-test "tog-right" :ui/part [t-right :root]} "Right"]]
+
+         [:div {:data-test "tog-mgrp" :ui/part [multi-grp :group]}
+          [:button {:data-test "tog-bold" :ui/part [m-bold :root]} "Bold"]
+          [:button {:data-test "tog-italic" :ui/part [m-italic :root]} "Italic"]]])))
+
+(deftest toggle-and-toggle-group-browser-test
+  (let [veto-ref (atom false)
+        log-ref (atom [])
+        refs-atom (atom {})
+        {:keys [q unmount!]} (mount-test! (ui-toggle-harness veto-ref log-ref refs-atom))]
+    ;; Immediately on mount (before microtask roving-check), ONLY ONE toggle per group holds tabindex="0"
+    (is (= "0" (.getAttribute (q "[data-test='tog-left']") "tabindex"))
+        "preferred :left toggle claims tabindex=0 immediately on mount")
+    (is (= "-1" (.getAttribute (q "[data-test='tog-center']") "tabindex")))
+    (is (= "-1" (.getAttribute (q "[data-test='tog-right']") "tabindex")))
+    (is (= "0" (.getAttribute (q "[data-test='tog-bold']") "tabindex"))
+        "first enabled toggle claims tabindex=0 immediately when group value is empty")
+    (is (= "-1" (.getAttribute (q "[data-test='tog-italic']") "tabindex")))
+    (t/async done
+      (run-steps! done unmount!
+        [(fn []
+           (wait-ms 30))
+
+         (fn []
+           (let [^js one (q "[data-test='tog-one']")
+                 ^js dis (q "[data-test='tog-dis']")
+                 ^js sgrp (q "[data-test='tog-sgrp']")
+                 ^js left (q "[data-test='tog-left']")
+                 ^js center (q "[data-test='tog-center']")
+                 ^js right (q "[data-test='tog-right']")
+                 ^js mgrp (q "[data-test='tog-mgrp']")
+                 ^js bold (q "[data-test='tog-bold']")
+                 ^js italic (q "[data-test='tog-italic']")]
+             ;; 1. Standalone toggle & cancelable press
+             (is (= "false" (.getAttribute one "aria-pressed")))
+             (.click one)
+             (is (= "true" (.getAttribute one "aria-pressed")))
+             (is (.hasAttribute one "data-pressed"))
+             (reset! veto-ref true)
+             (.click one)
+             (is (= "true" (.getAttribute one "aria-pressed")) "ui/cancel! vetoed unpress")
+
+             ;; 2. :focusable-when-disabled? keeps tabindex="0" & aria-disabled="true" without disabled attr
+             (is (= "true" (.getAttribute dis "aria-disabled")))
+             (is (not (.hasAttribute dis "disabled")))
+             (is (= "0" (.getAttribute dis "tabindex")))
+             (.click dis)
+             (is (= "false" (.getAttribute dis "aria-pressed")))
+
+             ;; 3. Single toggle group (:deselectable? false) + roving tabindex
+             (is (= "group" (.getAttribute sgrp "role")))
+             (is (= "horizontal" (.getAttribute sgrp "data-orientation")))
+             (is (= "0" (.getAttribute left "tabindex")))
+             (is (= "-1" (.getAttribute center "tabindex")))
+             (.click left)
+             (is (= [:left] (ui/value (:single-grp @refs-atom))) ":deselectable? false prevents deselect")
+             (.focus left)
+             (dispatch-key! left "ArrowRight")
+             (is (identical? center (dom/active-element)) "ArrowRight moves focus to Center")
+             (is (= [:left] (ui/value (:single-grp @refs-atom))) "ArrowRight does not auto-press toggle")
+             (.click center)
+             (is (= [:center] (ui/value (:single-grp @refs-atom))))
+             (is (= "false" (.getAttribute left "aria-pressed")))
+             (is (= "true" (.getAttribute center "aria-pressed")))
+             (dispatch-key! center "ArrowRight")
+             (is (identical? right (dom/active-element)))
+
+             ;; 4. Multi-select vertical toggle group
+             (is (= "vertical" (.getAttribute mgrp "data-orientation")))
+             (.click italic)
+             (.click bold)
+             (is (= [:bold :italic] (ui/value (:multi-grp @refs-atom)))
+                 "multi-select toggle group preserves document order")
+             (.focus bold)
+             (dispatch-key! bold "ArrowDown")
+             (is (identical? italic (dom/active-element)))))]))))
+
+;; 6.3 Radio Group ------------------------------------------------------------
+
+(defc ui-radio-harness [refs-atom]
+  (ref rad (ui/use radio/primitive {:default-value :m :name "size"}))
+  (ref ro-rad (ui/use radio/primitive {:default-value :one :read-only? true :loop? false}))
+  (ref dis-first (ui/use radio/primitive {:default-value :b :loop? false}))
+  (bind _ (swap! refs-atom assoc :rad rad :ro-rad ro-rad :dis-first dis-first))
+  (render
+    (<< [:div
+         [:div {:data-test "rad-grp" :ui/part [rad :group]}
+          [:button {:data-test "rad-s" :ui/part [rad :item {:value :s}]}
+           (ui/when-present [rad :indicator {:value :s}]
+             (<< [:span {:data-test "ind-s" :ui/part [rad :indicator {:value :s}]} "*"]))
+           "Small"]
+          [:input {:data-test "inp-s" :ui/part [rad :input {:value :s}]}]
+          [:button {:data-test "rad-m" :ui/part [rad :item {:value :m}]}
+           (ui/when-present [rad :indicator {:value :m}]
+             (<< [:span {:data-test "ind-m" :ui/part [rad :indicator {:value :m}]} "*"]))
+           "Medium"]
+          [:input {:data-test "inp-m" :ui/part [rad :input {:value :m}]}]
+          [:button {:data-test "rad-l" :ui/part [rad :item {:value :l :disabled? true}]} "Large"]
+          [:button {:data-test "rad-xl" :ui/part [rad :item {:value :xl}]} "XL"]]
+
+         [:div {:data-test "ro-rad-grp" :ui/part [ro-rad :group]}
+          [:button {:data-test "ro-one" :ui/part [ro-rad :item {:value :one}]} "One"]
+          [:button {:data-test "ro-two" :ui/part [ro-rad :item {:value :two}]} "Two"]]
+
+         ;; First item disabled, second enabled -> tests per-item disabled lookup on set-value!
+         [:div {:data-test "df-grp" :ui/part [dis-first :group]}
+          [:button {:data-test "df-a" :ui/part [dis-first :item {:value :a :disabled? true}]} "A"]
+          [:button {:data-test "df-b" :ui/part [dis-first :item {:value :b}]} "B"]
+          [:button {:data-test "df-c" :ui/part [dis-first :item {:value :c}]} "C"]]])))
+
+(deftest radio-group-navigation-indicator-and-disabled-test
+  (let [refs-atom (atom {})
+        {:keys [q unmount!]} (mount-test! (ui-radio-harness refs-atom))]
+    (t/async done
+      (run-steps! done unmount!
+        [(fn []
+           (wait-ms 30))
+
+         (fn []
+           (let [^js grp (q "[data-test='rad-grp']")
+                 ^js s (q "[data-test='rad-s']")
+                 ^js m (q "[data-test='rad-m']")
+                 ^js xl (q "[data-test='rad-xl']")
+                 ^js inp-m (q "[data-test='inp-m']")
+                 ^js ro-one (q "[data-test='ro-one']")
+                 ^js ro-two (q "[data-test='ro-two']")]
+             (is (= "radiogroup" (.getAttribute grp "role")))
+             (is (= "vertical" (.getAttribute grp "aria-orientation")))
+             (is (= "radio" (.getAttribute m "role")))
+             (is (= "true" (.getAttribute m "aria-checked")))
+             (is (= "0" (.getAttribute m "tabindex")))
+             (is (= "-1" (.getAttribute s "tabindex")))
+             (is (some? (q "[data-test='ind-m']")))
+             (is (nil? (q "[data-test='ind-s']")))
+             (is (true? (.-checked inp-m)))
+
+             ;; ArrowDown from :m skips disabled :l and selects + focuses :xl
+             (.focus m)
+             (dispatch-key! m "ArrowDown")
+             (is (identical? xl (dom/active-element)))
+             (is (= :xl (ui/value (:rad @refs-atom))))
+             ;; ArrowRight wraps from :xl back to :s
+             (dispatch-key! xl "ArrowRight")
+             (is (identical? s (dom/active-element)))
+             (is (= :s (ui/value (:rad @refs-atom))))
+             (is (some? (q "[data-test='ind-s']")))
+             (is (true? (.-checked (q "[data-test='inp-s']"))))
+
+             ;; Read-only radio moves focus on ArrowDown without changing :value
+             (.focus ro-one)
+             (dispatch-key! ro-one "ArrowDown")
+             (is (identical? ro-two (dom/active-element)))
+             (is (= :one (ui/value (:ro-rad @refs-atom))))
+
+             ;; Disabled item :a must NOT block selecting enabled item :c,
+             ;; and imperative ui/set-value! to disabled item :a (or :l in rad) must be rejected!
+             (ui/set-value! (:dis-first @refs-atom) :c)
+             (is (= :c (ui/value (:dis-first @refs-atom)))
+                 "selecting enabled :c when first item :a is disabled succeeds")
+             (is (false? (boolean (ui/set-value! (:dis-first @refs-atom) :a)))
+                 "imperative set-value! to disabled item :a must be rejected")
+             (is (= :c (ui/value (:dis-first @refs-atom))))
+             ;; Also verify when first item :s is enabled and :l is disabled, set-value! :l is rejected!
+             (is (false? (boolean (ui/set-value! (:rad @refs-atom) :l)))
+                 "imperative set-value! to disabled item :l when first item :s is enabled must be rejected")
+             (is (= :s (ui/value (:rad @refs-atom))))
+
+             ;; Home and End must NOT change radio selection or focus
+             (.focus s)
+             (dispatch-key! s "End")
+             (is (identical? s (dom/active-element)) "End does not move focus in radio group")
+             (is (= :s (ui/value (:rad @refs-atom))) "End does not change selection in radio group")
+             (dispatch-key! s "ArrowDown")
+             (is (= :m (ui/value (:rad @refs-atom))))
+             (dispatch-key! m "Home")
+             (is (identical? m (dom/active-element)) "Home does not move focus in radio group")
+             (is (= :m (ui/value (:rad @refs-atom))) "Home does not change selection in radio group")))]))))
+
+(defc ui-radio-unselected-noloop-harness [ctrl-ref]
+  (ref rad (ui/use radio/primitive {:loop? false}))
+  (bind _ (reset! ctrl-ref rad))
+  (render
+    (<< [:div {:data-test "nl-grp" :ui/part [rad :group]}
+         [:button {:data-test "nl-a" :ui/part [rad :item {:value :a}]} "A"]
+         [:button {:data-test "nl-b" :ui/part [rad :item {:value :b}]} "B"]])))
+
+(deftest radio-noloop-unselected-top-boundary-test
+  (let [ctrl-ref (atom nil)
+        {:keys [q unmount!]} (mount-test! (ui-radio-unselected-noloop-harness ctrl-ref))]
+    (t/async done
+      (run-steps! done unmount!
+        [(fn []
+           (wait-ms 30))
+
+         (fn []
+           (let [^js a (q "[data-test='nl-a']")]
+             (is (nil? (ui/value @ctrl-ref)))
+             (.focus a)
+             ;; Pressing ArrowUp at top boundary with :loop? false clamps on :a and does NOT select :a
+             (dispatch-key! a "ArrowUp")
+             (is (identical? a (dom/active-element)))
+             (is (nil? (ui/value @ctrl-ref))
+                 "ArrowUp at top boundary with :loop? false and :value nil must not select :a")))]))))
+
+;; 6.4 Listbox ----------------------------------------------------------------
+
+(def lb-items
+  [{:value :alpha :label "Alpha"}
+   {:value :beta :label "Beta"}
+   {:value :bravo :label "Bravo" :disabled? true}
+   {:value :cafe :label "Café"}
+   {:value :delta :label "Delta"}])
+
+(defc ui-listbox-harness [stats-ref refs-atom]
+  (ref vlist (ui/use listbox/primitive {:deselectable? true}))
+  (ref rlist (ui/use listbox/primitive {:virtual-focus? false :orientation :horizontal :default-value :beta}))
+  (ref mlist (ui/use listbox/primitive {:multiple? true :activation :manual}))
+  (bind _ (swap! refs-atom assoc :vlist vlist :rlist rlist :mlist mlist))
+  (render
+    (swap! stats-ref update :renders (fnil inc 0))
+    (<< [:div
+         ;; 1. Virtual-focus single deselectable listbox
+         [:div {:data-test "vlb-root" :ui/part [vlist :root]}
+          (sg/each lb-items :value [{:keys [value label disabled?]}]
+            (<< [:div {:data-test (str "vlb-" (name value))
+                       :ui/part [vlist :item {:value value :label label :disabled? disabled?}]}
+                 label
+                 (ui/when-present [vlist :item-indicator {:value value}]
+                   (<< [:span {:data-test (str "vlb-ind-" (name value))
+                               :ui/part [vlist :item-indicator {:value value}]} "*"]))]))
+          [:a {:data-test "vlb-link" :href "#go" :ui/part [vlist :item {:value :link :label "Go Link"}]} "Go Link"]]
+
+         ;; 2. Roving-focus horizontal listbox
+         [:div {:data-test "rlb-root" :ui/part [rlist :root]}
+          [:div {:data-test "rlb-a" :ui/part [rlist :item {:value :alpha :label "Alpha"}]} "Alpha"]
+          [:div {:data-test "rlb-b" :ui/part [rlist :item {:value :beta :label "Beta"}]} "Beta"]
+          [:div {:data-test "rlb-c" :ui/part [rlist :item {:value :cafe :label "Café"}]} "Café"]]
+
+         ;; 3. Multi-select listbox
+         [:div {:data-test "mlb-root" :ui/part [mlist :root]}
+          [:div {:data-test "mlb-1" :ui/part [mlist :item {:value :k1 :label "One"}]} "One"]
+          [:div {:data-test "mlb-2" :ui/part [mlist :item {:value :k2 :label "Two"}]} "Two"]
+          [:div {:data-test "mlb-3" :ui/part [mlist :item {:value :k3 :label "Three"}]} "Three"]]])))
+
+(deftest listbox-virtual-roving-and-multiselect-test
+  (let [stats-ref (atom {:renders 0})
+        refs-atom (atom {})
+        {:keys [q unmount!]} (mount-test! (ui-listbox-harness stats-ref refs-atom))]
+    (t/async done
+      (run-steps! done unmount!
+        [(fn []
+           (wait-ms 30))
+
+         (fn []
+           (let [^js vroot (q "[data-test='vlb-root']")
+                 ^js rroot (q "[data-test='rlb-root']")
+                 ^js rlb-b (q "[data-test='rlb-b']")
+                 ^js rlb-c (q "[data-test='rlb-c']")
+                 ^js mroot (q "[data-test='mlb-root']")
+                 ^js vlink (q "[data-test='vlb-link']")
+                 link-clicked (atom false)
+                 renders-before (:renders @stats-ref)
+                 store-renders-before (store/store-renders (:store (:vlist @refs-atom)))]
+             ;; 1. Virtual focus: focus root -> aria-activedescendant + 0 re-renders on Arrow/Typeahead
+             (is (= "listbox" (.getAttribute vroot "role")))
+             (is (= "0" (.getAttribute vroot "tabindex")))
+             (dispatch-focus-event! vroot "focusin" nil)
+             (is (= (.getAttribute (q "[data-test='vlb-alpha']") "id")
+                    (.getAttribute vroot "aria-activedescendant")))
+             (dispatch-key! vroot "ArrowDown")
+             (dispatch-key! vroot "ArrowDown") ;; skips disabled :bravo -> :cafe
+             (is (= (.getAttribute (q "[data-test='vlb-cafe']") "id")
+                    (.getAttribute vroot "aria-activedescendant")))
+             (is (.hasAttribute (q "[data-test='vlb-cafe']") "data-highlighted"))
+             (is (= renders-before (:renders @stats-ref))
+                 "navigating virtual listbox caused 0 component re-renders")
+             (is (= store-renders-before (store/store-renders (:store (:vlist @refs-atom))))
+                 ":highlighted is :live-only (0 store render bumps)")
+
+             ;; Enter selects :cafe, clicking again deselects (:deselectable? true)
+             (dispatch-key! vroot "Enter")
+             (is (= :cafe (ui/value (:vlist @refs-atom))))
+             (is (some? (q "[data-test='vlb-ind-cafe']")))
+             (.click (q "[data-test='vlb-cafe']"))
+             (is (nil? (ui/value (:vlist @refs-atom))))
+
+             ;; Diacritic-folded typeahead ("c" matches "Café")
+             (dispatch-key! vroot "c")
+             (is (= :cafe (:highlighted @(:vlist @refs-atom))))
+
+             ;; End focuses last item (a[href]), Enter activates its .click()
+             (dom/on vlink "click" (fn [^js e] (.preventDefault e) (reset! link-clicked true)) nil)
+             (dispatch-key! vroot "End")
+             (dispatch-key! vroot "Enter")
+             (is (true? @link-clicked) "Enter on a[href] option activates link click")
+
+             ;; 2. Roving focus (:virtual-focus? false)
+             (is (= "-1" (.getAttribute rroot "tabindex")))
+             (is (= "0" (.getAttribute rlb-b "tabindex")))
+             (.focus rlb-b)
+             (dispatch-key! rlb-b "ArrowRight")
+             (is (identical? rlb-c (dom/active-element)))
+             (is (= "0" (.getAttribute rlb-c "tabindex")))
+
+             ;; 3. Multi-select: Shift+ArrowDown range & Ctrl+A toggle all
+             (is (= "true" (.getAttribute mroot "aria-multiselectable")))
+             (.click (q "[data-test='mlb-1']"))
+             (is (= [:k1] (ui/value (:mlist @refs-atom))))
+             (dispatch-focus-event! mroot "focusin" nil)
+             (dispatch-key! mroot "ArrowDown" {:shift? true})
+             (is (= [:k1 :k2] (ui/value (:mlist @refs-atom))))
+             (.dispatchEvent mroot
+               (js/KeyboardEvent. "keydown" #js {:key "a" :ctrlKey true :bubbles true :cancelable true}))
+             (is (= [:k1 :k2 :k3] (ui/value (:mlist @refs-atom))))
+             (.dispatchEvent mroot
+               (js/KeyboardEvent. "keydown" #js {:key "a" :ctrlKey true :bubbles true :cancelable true}))
+             (is (= [] (ui/value (:mlist @refs-atom))))))]))))
+
+(defc ui-listbox-regression-harness [state-ref refs-atom]
+  (ref alldis (ui/use listbox/primitive {:multiple? true}))
+  (ref ctrl-lb (ui/use listbox/primitive {:multiple? true :activation :manual}))
+  (bind {:keys [val]} (sg/watch state-ref))
+  (hook (ui/sync! ctrl-lb {:value val}))
+  (event ::listbox/value-change [_ {:keys [value]} ctrl]
+    (when (identical? ctrl ctrl-lb)
+      (swap! state-ref assoc :val value)))
+  (bind _ (swap! refs-atom assoc :alldis alldis :ctrl-lb ctrl-lb))
+  (render
+    (<< [:div
+         [:div {:data-test "ad-root" :ui/part [alldis :root]}
+          [:div {:data-test "ad-1" :ui/part [alldis :item {:value :d1 :label "D1" :disabled? true}]} "D1"]
+          [:div {:data-test "ad-2" :ui/part [alldis :item {:value :d2 :label "D2" :disabled? true}]} "D2"]]
+
+         [:div {:data-test "clb-root" :ui/part [ctrl-lb :root]}
+          [:div {:data-test "clb-a" :ui/part [ctrl-lb :item {:value :a :label "A"}]} "A"]
+          [:div {:data-test "clb-b" :ui/part [ctrl-lb :item {:value :b :label "B"}]} "B"]
+          [:div {:data-test "clb-c" :ui/part [ctrl-lb :item {:value :c :label "C"}]} "C"]]])))
+
+(deftest listbox-disabled-ctrl-a-and-controlled-anchor-reset-test
+  (let [state-ref (atom {:val []})
+        refs-atom (atom {})
+        {:keys [q unmount!]} (mount-test! (ui-listbox-regression-harness state-ref refs-atom))]
+    (t/async done
+      (run-steps! done unmount!
+        [(fn []
+           (wait-ms 30))
+
+         (fn []
+           (let [^js ad-root (q "[data-test='ad-root']")]
+             ;; 1. Ctrl+A when all items are disabled selects nothing ([])
+             (dispatch-focus-event! ad-root "focusin" nil)
+             (.dispatchEvent ad-root
+               (js/KeyboardEvent. "keydown" #js {:key "a" :ctrlKey true :bubbles true :cancelable true}))
+             (is (= [] (ui/value (:alldis @refs-atom)))
+                 "Ctrl+A on all-disabled multiselect listbox must select []")
+
+             ;; 2. Click :c (sets Shift anchor to :c), then reset externally to []
+             (.click (q "[data-test='clb-c']"))
+             (wait-ms 30)))
+
+         (fn []
+           (is (= [:c] (:val @state-ref)))
+           (swap! state-ref assoc :val [])
+           (wait-ms 30))
+
+         (fn []
+           (is (= [] (ui/value (:ctrl-lb @refs-atom))))
+           ;; Shift+Click :a after external reset to [] must select only [:a], not [:c :a :b]
+           (.dispatchEvent (q "[data-test='clb-a']")
+             (js/MouseEvent. "click" #js {:bubbles true :cancelable true :shiftKey true}))
+           (wait-ms 30))
+
+         (fn []
+           (is (= [:a] (:val @state-ref))
+               "Shift+Click after controlled reset to [] uses no stale anchor"))]))))
+
+;; 6.5 Combobox (Popup + Inline inside Dialog) ------------------------------
+
+(defc ui-combobox-popup-harness [stats-ref log-ref refs-atom]
+  (ref cb (ui/use combobox/primitive {:filter :contains :auto-highlight? :always}))
+  (event ::combobox/create [_ {:keys [query]} _]
+    (swap! log-ref conj [:create query]))
+  (event ::combobox/value-change [_ {:keys [value]} _]
+    (swap! log-ref conj [:value value]))
+  (bind _ (swap! refs-atom assoc :cb cb))
+  (render
+    (swap! stats-ref update :renders (fnil inc 0))
+    (<< [:div {:ui/part [cb :root]}
+         [:input {:data-test "cb-inp" :aria-label "Fruit" :ui/part [cb :input]}]
+         [:button {:data-test "cb-trig" :ui/part [cb :trigger]} "v"]
+         (ui/when-present [cb :clear]
+           (<< [:button {:data-test "cb-clear" :ui/part [cb :clear]} "x"]))
+         (ui/when-present [cb :content]
+           (<< [:div {:data-test "cb-content" :ui/part [cb :content]}
+                [:div {:data-test "cb-list" :ui/part [cb :list]}
+                 [:div {:data-test "cb-apple" :ui/part [cb :item {:value :apple :label "Apple"}]} "Apple"]
+                 [:div {:data-test "cb-apricot" :ui/part [cb :item {:value :apricot :label "Apricot"}]} "Apricot"]
+                 [:div {:data-test "cb-banana" :ui/part [cb :item {:value :banana :label "Banana"}]} "Banana"]
+                 (ui/when-present [cb :create]
+                   (<< [:div {:data-test "cb-create" :ui/part [cb :create]} "Create"]))
+                 (ui/when-present [cb :empty]
+                   (<< [:div {:data-test "cb-empty" :ui/part [cb :empty]} "Empty"]))]]))])))
+
+(defc ui-inline-combobox-in-dialog-harness [state-ref log-ref refs-atom]
+  (ref dlg (ui/use dialog/primitive {:initial-focus "[data-test='in-inp']"}))
+  (ref inline-cb (ui/use combobox/primitive {:inline? true :filter :none :auto-highlight? :always}))
+  (bind {:keys [query items]} (sg/watch state-ref))
+  (hook (ui/sync! inline-cb {:open? true :query query}))
+  (event ::combobox/query-change [_ {:keys [value]} _]
+    (swap! state-ref assoc :query value))
+  (event ::combobox/value-change [_ {:keys [value]} _]
+    (swap! log-ref conj [:inline-select value]))
+  (bind _ (swap! refs-atom assoc :dlg dlg :inline-cb inline-cb))
+  (render
+    (<< [:div
+         [:button {:data-test "open-dlg" :ui/part [dlg :trigger]} "Open"]
+         (ui/when-present [dlg :content]
+           (<< [:div {:data-test "dlg-content" :ui/part [dlg :content]}
+                [:h2 {:ui/part [dlg :title]} "Add Item"]
+                [:div {:data-test "in-root" :ui/part [inline-cb :root]}
+                 [:div
+                  [:input {:data-test "in-inp" :aria-label "Search" :ui/part [inline-cb :input]}]
+                  [:button {:data-test "in-add"} "+"]]
+                 [:div {:data-test "in-list" :ui/part [inline-cb :list]}
+                  (sg/each items :value [{:keys [value label]}]
+                    (<< [:div {:data-test (str "in-item-" (name value))
+                               :ui/part [inline-cb :item {:value value :label label}]}
+                         label]))]]]))])))
+
+(deftest combobox-popup-and-inline-dialog-test
+  (let [stats-ref (atom {:renders 0})
+        log-ref (atom [])
+        refs-atom (atom {})
+        {:keys [q unmount!]} (mount-test! (ui-combobox-popup-harness stats-ref log-ref refs-atom))]
+    (t/async done
+      (run-steps! done unmount!
+        [(fn []
+           (let [^js inp (q "[data-test='cb-inp']")]
+             (is (= "combobox" (.getAttribute inp "role")))
+             (is (= "false" (.getAttribute inp "aria-expanded")))
+             (is (nil? (q "[data-test='cb-content']")))
+             ;; Typing "Ap" opens popup and filters out Banana
+             (.focus inp)
+             (set! (.-value inp) "Ap")
+             (.dispatchEvent inp (js/Event. "input" #js {:bubbles true}))
+             (wait-ms 60)))
+
+         (fn []
+           (let [^js inp (q "[data-test='cb-inp']")
+                 ^js banana (q "[data-test='cb-banana']")
+                 ^js create-el (q "[data-test='cb-create']")
+                 renders-before (:renders @stats-ref)
+                 store-renders-before (store/store-renders (:store (:cb @refs-atom)))]
+             (is (true? (ui/open? (:cb @refs-atom))))
+             (is (= "true" (.getAttribute inp "aria-expanded")))
+             (is (identical? inp (dom/active-element))
+                 "opening combobox must keep focus on :input, not steal to :content")
+             (is (.hasAttribute banana "hidden") "Banana hidden when query='Ap'")
+             (is (some? create-el) ":create option shown when no exact match")
+             (is (= :apple (:highlighted @(:cb @refs-atom))) ":auto-highlight? highlighted first match")
+
+             ;; ArrowDown cycles Apple -> Apricot -> Create with 0 component/store re-renders
+             (dispatch-key! inp "ArrowDown")
+             (is (= :apricot (:highlighted @(:cb @refs-atom))))
+             (is (= renders-before (:renders @stats-ref)))
+             (is (= store-renders-before (store/store-renders (:store (:cb @refs-atom)))))
+             (dispatch-key! inp "ArrowDown")
+             (is (= combobox/create-key (:highlighted @(:cb @refs-atom))))
+             (dispatch-key! inp "Enter")
+             (is (some #(= [:create "Ap"] %) @log-ref) "Enter on :create fires ::combobox/create")
+             (wait-ms 60)))
+
+         (fn []
+           ;; Reopen, arrow down to Apricot, Enter selects and fills input label + closes
+           (.click (q "[data-test='cb-trig']"))
+           (wait-ms 50))
+
+         (fn []
+           (let [^js inp (q "[data-test='cb-inp']")]
+             (dispatch-key! inp "ArrowDown")
+             (dispatch-key! inp "Enter")
+             (wait-ms 60)))
+
+         (fn []
+           (let [^js inp (q "[data-test='cb-inp']")
+                 ^js clr (q "[data-test='cb-clear']")]
+             (is (= :apricot (ui/value (:cb @refs-atom))))
+             (is (= "Apricot" (.-value inp)))
+             (is (false? (ui/open? (:cb @refs-atom))))
+             ;; Clicking :clear resets value/query and focuses :input
+             (is (some? clr))
+             (.click clr)
+             (is (nil? (ui/value (:cb @refs-atom))))
+             (is (= "" (.-value inp)))
+             (is (identical? inp (dom/active-element)))
+
+             ;; Open via trigger and close via Escape (restores focus to input)
+             (.click (q "[data-test='cb-trig']"))
+             (wait-ms 50)))
+
+         (fn []
+           (let [^js inp (q "[data-test='cb-inp']")]
+             (is (true? (ui/open? (:cb @refs-atom))))
+             (dispatch-key! inp "Escape")
+             (wait-ms 50)))
+
+         (fn []
+           (let [^js inp (q "[data-test='cb-inp']")]
+             (is (false? (ui/open? (:cb @refs-atom))))
+             (is (identical? inp (dom/active-element)) "Escape restores focus to :input")))]))))
+
+(deftest combobox-inline-dialog-test
+  ;; Inline combobox embedded inside Dialog
+  (let [state-ref (atom {:query ""
+                         :items [{:value :milk :label "Milk"}
+                                 {:value :eggs :label "Eggs"}
+                                 {:value :bread :label "Bread"}]})
+        log-ref (atom [])
+        refs-atom (atom {})
+        {:keys [q unmount!]} (mount-test! (ui-inline-combobox-in-dialog-harness state-ref log-ref refs-atom))]
+    (t/async done
+      (run-steps! done unmount!
+        [(fn []
+           (.click (q "[data-test='open-dlg']"))
+           (wait-ms 60))
+
+         (fn []
+           (let [^js inp (q "[data-test='in-inp']")
+                 ^js list-el (q "[data-test='in-list']")
+                 ^js add-btn (q "[data-test='in-add']")]
+             (is (some? inp))
+             (is (not (.hasAttribute list-el "popover")) "inline combobox does not use popover")
+             (is (= :milk (:highlighted @(:inline-cb @refs-atom))))
+             ;; Focusout to sibling '+' button must NOT close inline combobox
+             (.focus add-btn)
+             (is (true? (ui/open? (:inline-cb @refs-atom))))
+             (.focus inp)
+             ;; Simulate external server/kv filtering (:filter :none) changing items
+             (swap! state-ref assoc :items [{:value :bread :label "Bread"}])
+             (wait-ms 40)))
+
+         (fn []
+           (let [^js inp (q "[data-test='in-inp']")]
+             (is (= :bread (:highlighted @(:inline-cb @refs-atom)))
+                 "microtask re-settles :highlighted onto new filtered item under :filter :none")
+             (dispatch-key! inp "Enter")
+             (is (= [[:inline-select :bread]] @log-ref))
+             (is (true? (ui/open? (:dlg @refs-atom))) "selecting inline item does not prematurely close dialog")
+             ;; Escape on inline combobox bubbles to close parent Dialog!
+             (dispatch-key! inp "Escape")
+             (wait-ms 60)))
+
+         (fn []
+           (is (false? (ui/open? (:dlg @refs-atom)))
+               "Escape in :inline? true combobox bubbles and closes enclosing Dialog"))]))))
+
+(def combo-regression-items
+  [{:value :apple :label "Apple"}
+   {:value :banana :label "Banana"}])
+
+(defc ui-combobox-regression-harness [state-ref refs-atom]
+  (ref cb-form (ui/use combobox/primitive {:auto-highlight? false :allow-custom-value? true}))
+  (ref cb-inline (ui/use combobox/primitive {:inline? true}))
+  (ref cb-ctrl (ui/use combobox/primitive {:items combo-regression-items}))
+  (bind {:keys [inline-open? ctrl-val submitted?]} (sg/watch state-ref))
+  (hook (ui/sync! cb-inline {:open? inline-open?}))
+  (hook (ui/sync! cb-ctrl {:value ctrl-val :items combo-regression-items}))
+  (event ::combobox/value-change [_ {:keys [value]} ctrl]
+    (when (identical? ctrl cb-ctrl)
+      (swap! state-ref assoc :ctrl-val value)))
+  (bind _ (swap! refs-atom assoc :cb-form cb-form :cb-inline cb-inline :cb-ctrl cb-ctrl))
+  (render
+    (<< [:div
+         ;; 1. Form-wrapped combobox with :highlighted nil on Enter
+         [:form {:data-test "cb-form"
+                 :on-submit (fn [^js e]
+                              (.preventDefault e)
+                              (swap! state-ref assoc :submitted? true))}
+          [:div {:ui/part [cb-form :root]}
+           [:input {:data-test "cbf-inp" :aria-label "Form Combo" :ui/part [cb-form :input]}]
+           (ui/when-present [cb-form :content]
+             (<< [:div {:ui/part [cb-form :content]}
+                  [:div {:ui/part [cb-form :list]}
+                   [:div {:ui/part [cb-form :item {:value :apple :label "Apple"}]} "Apple"]
+                   [:div {:ui/part [cb-form :item {:value :banana :label "Banana"}]} "Banana"]]]))]]
+
+         ;; 2. Inline combobox toggling :open? false -> true
+         [:div {:ui/part [cb-inline :root]}
+          [:input {:data-test "cbi-inp" :aria-label "Inline Closed" :ui/part [cb-inline :input]}]
+          (ui/when-present [cb-inline :content]
+            (<< [:div {:ui/part [cb-inline :content]}
+                 [:div {:data-test "cbi-list" :ui/part [cb-inline :list]}
+                  [:div {:ui/part [cb-inline :item {:value :one :label "One"}]} "One"]]]))]
+
+         ;; 3. Controlled single-select combobox syncing :query from :value
+         [:div {:ui/part [cb-ctrl :root]}
+          [:input {:data-test "cbc-inp" :aria-label "Controlled Combo" :ui/part [cb-ctrl :input]}]
+          (ui/when-present [cb-ctrl :content]
+            (<< [:div {:ui/part [cb-ctrl :content]}
+                 [:div {:ui/part [cb-ctrl :list]}
+                  [:div {:ui/part [cb-ctrl :item {:value :apple :label "Apple"}]} "Apple"]
+                  [:div {:ui/part [cb-ctrl :item {:value :banana :label "Banana"}]} "Banana"]]]))]])))
+
+(deftest combobox-enter-form-inline-ariacontrols-and-value-query-test
+  (let [state-ref (atom {:inline-open? false :ctrl-val :banana :submitted? false})
+        refs-atom (atom {})
+        {:keys [q unmount!]} (mount-test! (ui-combobox-regression-harness state-ref refs-atom))]
+    (t/async done
+      (run-steps! done unmount!
+        [(fn []
+           (wait-ms 30))
+
+         (fn []
+           (let [^js cbf-inp (q "[data-test='cbf-inp']")
+                 ^js cbi-inp (q "[data-test='cbi-inp']")
+                 ^js cbc-inp (q "[data-test='cbc-inp']")]
+             ;; 1. Controlled single-select :value initializes <input>.value to item label
+             (is (= "Banana" (.-value cbc-inp)))
+             ;; 2. :inline? true + :open? false (list unmounted) omits aria-controls
+             (is (nil? (.getAttribute cbi-inp "aria-controls"))
+                 "inline combobox with unmounted :list must omit aria-controls")
+             (swap! state-ref assoc :inline-open? true :ctrl-val :apple)
+
+             ;; 3. Enter when :open? true and :highlighted nil inside <form> prevents form submit
+             (.focus cbf-inp)
+             (set! (.-value cbf-inp) "Banana")
+             (.dispatchEvent cbf-inp (js/Event. "input" #js {:bubbles true}))
+             (wait-ms 40)))
+
+         (fn []
+           (let [^js cbf-inp (q "[data-test='cbf-inp']")
+                 ^js cbi-inp (q "[data-test='cbi-inp']")
+                 ^js cbi-list (q "[data-test='cbi-list']")
+                 ^js cbc-inp (q "[data-test='cbc-inp']")]
+             (is (= "Apple" (.-value cbc-inp))
+                 "controlled :value sync updates <input>.value when not dirty")
+             (is (some? cbi-list))
+             (is (= (.getAttribute cbi-list "id") (.getAttribute cbi-inp "aria-controls"))
+                 "inline combobox sets aria-controls to mounted :list ID")
+             (is (true? (ui/open? (:cb-form @refs-atom))))
+             (is (nil? (:highlighted @(:cb-form @refs-atom))))
+             (let [ev (js/KeyboardEvent. "keydown" #js {:key "Enter" :bubbles true :cancelable true})]
+               (.dispatchEvent cbf-inp ev)
+               (is (true? (.-defaultPrevented ev))
+                   "Enter with :highlighted nil while open calls preventDefault()"))
+             (is (false? (:submitted? @state-ref)) "enclosing form must not submit")
+             (is (= :banana (ui/value (:cb-form @refs-atom)))
+                 "Enter with :highlighted nil resolves exact label match")
+             (wait-ms 40)))
+
+         (fn []
+           ;; Custom value on Enter when :highlighted nil and no match
+           (let [^js cbf-inp (q "[data-test='cbf-inp']")]
+             (set! (.-value cbf-inp) "Mango")
+             (.dispatchEvent cbf-inp (js/Event. "input" #js {:bubbles true}))
+             (wait-ms 40)))
+
+         (fn []
+           (let [^js cbf-inp (q "[data-test='cbf-inp']")]
+             (let [ev (js/KeyboardEvent. "keydown" #js {:key "Enter" :bubbles true :cancelable true})]
+               (.dispatchEvent cbf-inp ev)
+               (is (true? (.-defaultPrevented ev))))
+             (is (= "Mango" (ui/value (:cb-form @refs-atom)))
+                 "Enter with :highlighted nil commits custom value when :allow-custom-value? true")
+             (is (false? (:submitted? @state-ref)))))]))))
+
+;; 6.6 Autocomplete -----------------------------------------------------------
+
+(defc ui-autocomplete-harness [log-ref refs-atom]
+  (ref ac (ui/use autocomplete/primitive {:open-on-focus? true :inline-complete? true :submit-on-select? true}))
+  (event ::autocomplete/submit [_ {:keys [value]} _]
+    (swap! log-ref conj [:submit value]))
+  (bind _ (swap! refs-atom assoc :ac ac))
+  (render
+    (<< [:div {:ui/part [ac :root]}
+         [:input {:data-test "ac-inp" :aria-label "City" :ui/part [ac :input]}]
+         (ui/when-present [ac :clear]
+           (<< [:button {:data-test "ac-clear" :ui/part [ac :clear]} "x"]))
+         (ui/when-present [ac :content]
+           (<< [:div {:data-test "ac-content" :ui/part [ac :content]}
+                [:div {:ui/part [ac :list]}
+                 [:div {:data-test "ac-ber" :ui/part [ac :item {:value :ber :label "Berlin"}]} "Berlin"]
+                 [:div {:data-test "ac-bern" :ui/part [ac :item {:value :bern :label "Bern"}]} "Bern"]
+                 [:div {:data-test "ac-par" :ui/part [ac :item {:value :par :label "Paris"}]} "Paris"]]]))])))
+
+(deftest autocomplete-inline-complete-focus-and-submit-test
+  (let [log-ref (atom [])
+        refs-atom (atom {})
+        {:keys [q unmount!]} (mount-test! (ui-autocomplete-harness log-ref refs-atom))]
+    (t/async done
+      (run-steps! done unmount!
+        [(fn []
+           (let [^js inp (q "[data-test='ac-inp']")]
+             (is (= "both" (.getAttribute inp "aria-autocomplete")))
+             ;; :open-on-focus? opens popup on focusin
+             (.focus inp)
+             (dispatch-focus-event! inp "focusin" nil)
+             (wait-ms 50)))
+
+         (fn []
+           (let [^js inp (q "[data-test='ac-inp']")]
+             (is (true? (ui/open? (:ac @refs-atom))))
+             (is (identical? inp (dom/active-element))
+                 "opening autocomplete must keep focus on :input, not steal to :content")
+             ;; Type "Be" via InputEvent -> inline completes to "Berlin"
+             (set! (.-value inp) "Be")
+             (when (fn? (.-setSelectionRange inp))
+               (.setSelectionRange inp 2 2))
+             (.dispatchEvent inp (js/InputEvent. "input" #js {:bubbles true :inputType "insertText" :data "e"}))
+             (wait-ms 40)))
+
+         (fn []
+           (let [^js inp (q "[data-test='ac-inp']")]
+             (is (= "Berlin" (.-value inp)) "inline completion fills matching label")
+             (is (= "Berlin" (ui/value (:ac @refs-atom))))
+             (is (= 2 (.-selectionStart inp)))
+             (is (= 6 (.-selectionEnd inp)))
+             ;; Escape reverts completed value back to typed query ("Be") and closes popup
+             (dispatch-key! inp "Escape")
+             (wait-ms 50)))
+
+         (fn []
+           (let [^js inp (q "[data-test='ac-inp']")]
+             (is (false? (ui/open? (:ac @refs-atom))))
+             (is (= "Be" (.-value inp)) "Escape reverted inline completion to typed query")
+             (is (= "Be" (ui/value (:ac @refs-atom))))
+             ;; ArrowDown opens & moves, clicking Bern selects + emits ::autocomplete/submit
+             (dispatch-key! inp "ArrowDown")
+             (wait-ms 50)))
+
+         (fn []
+           (.click (q "[data-test='ac-bern']"))
+           (wait-ms 50))
+
+         (fn []
+           (let [^js inp (q "[data-test='ac-inp']")
+                 ^js clr (q "[data-test='ac-clear']")]
+             (is (= "Bern" (ui/value (:ac @refs-atom))))
+             (is (= [[:submit "Bern"]] @log-ref))
+             (is (false? (ui/open? (:ac @refs-atom))))
+             (.click clr)
+             (is (= "" (ui/value (:ac @refs-atom))))
+             (is (identical? inp (dom/active-element)))))]))))
+
+;; 6.7 Field & Fieldset -------------------------------------------------------
+
+(defc ui-field-harness [state-ref refs-atom]
+  (ref f-explicit (ui/use field/primitive {:required? true}))
+  (ref sel (ui/use select/primitive {:default-value :a}))
+  (ref f-found (ui/use field/primitive))
+  (ref f-native (ui/use field/primitive))
+  (ref fs (ui/use field/fieldset-primitive))
+
+  (bind {:keys [invalid? disabled?]} (sg/watch state-ref))
+  (hook (ui/sync! f-explicit {:invalid? invalid? :disabled? disabled? :required? true}))
+  (hook (ui/sync! f-found {:invalid? invalid?}))
+  (hook (ui/sync! f-native {:invalid? invalid?}))
+  (hook (ui/sync! fs {:disabled? disabled?}))
+  (bind _ (swap! refs-atom assoc :f-explicit f-explicit :f-found f-found :f-native f-native :sel sel :fs fs))
+  (render
+    (<< [:div
+         ;; 1. Explicit :control composed with select/primitive :trigger
+         [:div {:data-test "fe-root" :ui/part [f-explicit :root]}
+          [:span {:data-test "fe-label" :ui/part [f-explicit :label]} "Department"]
+          [:button {:data-test "fe-trig" :ui/parts [[f-explicit :control] [sel :trigger]]} "Select"]
+          [:span {:data-test "fe-desc" :ui/part [f-explicit :description]} "Pick one"]
+          (ui/when-present [f-explicit :error]
+            (<< [:div {:data-test "fe-err" :ui/part [f-explicit :error]} "Required!"]))]
+
+         ;; 2. Auto-discovered bindFoundControl (no explicit :control part!)
+         [:div {:data-test "ff-root" :ui/part [f-found :root]}
+          [:label {:data-test "ff-label" :ui/part [f-found :label]} "Title"]
+          [:input {:data-test "ff-inp" :type "text"}]
+          (ui/when-present [f-found :error]
+            (<< [:div {:data-test "ff-err" :ui/part [f-found :error]} "Invalid title"]))]
+
+         ;; 3. Native <input required> inside field without :required? option
+         [:div {:data-test "fn-root" :ui/part [f-native :root]}
+          [:input {:data-test "fn-inp" :type "text" :required true :ui/part [f-native :control]}]]
+
+         ;; 4. Fieldset
+         [:fieldset {:data-test "fs-set" :ui/part [fs :set]}
+          [:legend {:data-test "fs-leg" :ui/part [fs :legend]} "Group"]
+          [:div {:data-test "fs-desc" :ui/part [fs :description]} "Help"]]])))
+
+(deftest field-and-fieldset-wiring-test
+  (let [state-ref (atom {:invalid? false :disabled? false})
+        refs-atom (atom {})
+        {:keys [q unmount!]} (mount-test! (ui-field-harness state-ref refs-atom))]
+    (t/async done
+      (run-steps! done unmount!
+        [(fn []
+           (wait-ms 35))
+
+         (fn []
+           (let [^js fe-label (q "[data-test='fe-label']")
+                 ^js fe-trig (q "[data-test='fe-trig']")
+                 ^js fe-desc (q "[data-test='fe-desc']")
+                 ^js ff-label (q "[data-test='ff-label']")
+                 ^js ff-inp (q "[data-test='ff-inp']")
+                 ^js fs-set (q "[data-test='fs-set']")
+                 ^js fs-leg (q "[data-test='fs-leg']")
+                 ^js fs-desc (q "[data-test='fs-desc']")
+                 ^js fn-inp (q "[data-test='fn-inp']")]
+             ;; 1. Explicit :control + select/primitive :trigger
+             (is (= (.getAttribute fe-label "id") (.getAttribute fe-trig "aria-labelledby")))
+             (is (= (.getAttribute fe-desc "id") (.getAttribute fe-trig "aria-describedby")))
+             (is (nil? (q "[data-test='fe-err']")))
+             ;; Clicking non-native label activates/focuses the composed select trigger
+             (.click fe-label)
+             (is (identical? fe-trig (dom/active-element))
+                 "clicking :label focuses composed [sel :trigger] control")
+
+             ;; 2. Auto-discovered bindFoundControl + focus/invalid/recovery
+             (is (= (.getAttribute ff-label "id") (.getAttribute ff-inp "aria-labelledby")))
+             (is (= (.getAttribute ff-inp "id") (.getAttribute ff-label "for")))
+             (dispatch-focus-event! ff-inp "focusin" nil)
+             (is (.hasAttribute (q "[data-test='ff-root']") "data-focused")
+                 "focusin sets data-focused on field :root")
+             (dispatch-focus-event! ff-inp "focusout" js/document.body)
+             (is (not (.hasAttribute (q "[data-test='ff-root']") "data-focused"))
+                 "focusout clears data-focused on field :root")
+
+             ;; 3. Native <input required> preserved across ui/sync! {:invalid? false}
+             (is (= "true" (.getAttribute fn-inp "aria-required"))
+                 "native required attribute on control preserved across ui/sync!")
+
+             ;; 4. Fieldset wiring
+             (is (= (.getAttribute fs-leg "id") (.getAttribute fs-set "aria-labelledby")))
+             (is (= (.getAttribute fs-desc "id") (.getAttribute fs-set "aria-describedby")))
+
+             ;; Flip invalid? and disabled? true
+             (swap! state-ref assoc :invalid? true :disabled? true)
+             (wait-ms 35)))
+
+         (fn []
+           (let [^js fe-trig (q "[data-test='fe-trig']")
+                 ^js fe-desc (q "[data-test='fe-desc']")
+                 ^js fe-err (q "[data-test='fe-err']")
+                 ^js ff-inp (q "[data-test='ff-inp']")
+                 ^js ff-err (q "[data-test='ff-err']")
+                 ^js fs-set (q "[data-test='fs-set']")]
+             (is (some? fe-err))
+             (is (= "alert" (.getAttribute fe-err "role")))
+             (is (= "true" (.getAttribute fe-trig "aria-invalid")))
+             (is (= (str (.getAttribute fe-desc "id") " " (.getAttribute fe-err "id"))
+                    (.getAttribute fe-trig "aria-describedby")))
+             (is (true? (.-disabled fe-trig)))
+             (is (some? ff-err))
+             (is (= "true" (.getAttribute ff-inp "aria-invalid")))
+             (is (= (.getAttribute ff-err "id") (.getAttribute ff-inp "aria-describedby")))
+             (is (true? (.-disabled fs-set)))
+             (is (.hasAttribute fs-set "data-disabled"))
+
+             ;; Native <input required> survives post-mount ui/sync! and updates when required is removed
+             (let [^js fn-inp (q "[data-test='fn-inp']")]
+               (is (= "true" (.getAttribute fn-inp "aria-required"))
+                   "native required attribute on control survives post-mount ui/sync!")
+               (.removeAttribute fn-inp "required")
+               (wait-ms 35))))
+
+         (fn []
+           (is (nil? (.getAttribute (q "[data-test='fn-inp']") "aria-required"))
+               "removing native required attribute clears aria-required"))]))))
