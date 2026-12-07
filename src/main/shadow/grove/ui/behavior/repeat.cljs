@@ -1,0 +1,238 @@
+(ns shadow.grove.ui.behavior.repeat
+  "Press-and-hold auto-repeat behavior for steppers (see doc/ui-sdk.md).
+   Ported from `@ui-sdk/core` `foundation/direct-manipulation/{hold,repeat}`.
+   - Mouse primary press steps immediately, captures pointer, and repeats after `delay-ms`
+     every `interval-ms`.
+   - Touch/pen press defers stepping until hold (`delay-ms`) or tap release (`pointerup`)
+     without calling `preventDefault()` on `pointerdown`, canceling silently on touch scroll
+     (`> touch-slop` px) or `pointercancel` before any step.
+   - Keyboard / assistive clicks (`detail === 0`) step once and commit without double-stepping
+     normal pointer clicks or touch taps."
+  (:require
+    [shadow.grove.ui.dom :as dom]))
+
+(defn point-in-rect? [x y ^js rect]
+  (and rect
+       (pos? (.-width rect))
+       (pos? (.-height rect))
+       (>= x (.-left rect))
+       (<= x (.-right rect))
+       (>= y (.-top rect))
+       (<= y (.-bottom rect))))
+
+(defn bind-repeat!
+  "Binds press-and-hold auto-repeat to `el`.
+   Options:
+     :disabled?   - fn returning boolean
+     :on-step     - (fn [event]) called on each step
+     :on-done     - (fn [event]) called once when a press that stepped ends (for commit!)
+     :delay-ms    - initial hold delay before repeating (default 400)
+     :interval-ms - repeat cadence (default 75)
+     :touch-slop  - touch/pen movement threshold in px to cancel pending hold (default 10)"
+  [^js el {:keys [disabled? on-step on-done delay-ms interval-ms touch-slop]}]
+  (let [is-disabled? (or disabled? (constantly false))
+        delay (if (and (number? delay-ms) (>= delay-ms 0)) delay-ms 400)
+        interval (if (and (number? interval-ms) (pos? interval-ms)) interval-ms 75)
+        slop (if (and (number? touch-slop) (>= touch-slop 0)) touch-slop 10)
+        press (volatile! nil)
+        held? (volatile! false)
+        paused? (volatile! false)
+        steps (volatile! 0)
+        delay-timer (volatile! nil)
+        interval-timer (volatile! nil)
+        clear-timers! (fn []
+                        (when-let [t @delay-timer]
+                          (js/clearTimeout t)
+                          (vreset! delay-timer nil))
+                        (when-let [t @interval-timer]
+                          (js/clearInterval t)
+                          (vreset! interval-timer nil)))
+        capture-pointer! (fn [pid]
+                           (when (and el (fn? (.-setPointerCapture el)))
+                             (try
+                               (.setPointerCapture el pid)
+                               true
+                               (catch :default _ false))))
+        release-pointer! (fn [pid]
+                           (when (and el (fn? (.-hasPointerCapture el)) (.hasPointerCapture el pid))
+                             (try
+                               (.releasePointerCapture el pid)
+                               (catch :default _))))
+        cleanup-press! (fn []
+                         (clear-timers!)
+                         (when-let [p @press]
+                           (vreset! press nil)
+                           (vreset! held? false)
+                           (vreset! paused? false)
+                           (vreset! steps 0)
+                           (doseq [c (:cleanups p)]
+                             (when c (c)))
+                           (when (:captured? p)
+                             (release-pointer! (:pid p)))
+                           p))
+        do-step! (fn [ev]
+                   (vswap! steps inc)
+                   (when on-step (on-step ev)))
+        finish! (fn [ev canceled?]
+                  (when @press
+                    (let [was-held? @held?
+                          step-count @steps
+                          p (cleanup-press!)
+                          mouse? (:mouse? p)]
+                      (cond
+                        (and (not mouse?)
+                             (not canceled?)
+                             (not was-held?)
+                             (zero? step-count)
+                             (not (is-disabled?)))
+                        (do
+                          (when on-step (on-step ev))
+                          (when on-done (on-done ev)))
+
+                        (pos? step-count)
+                        (when on-done (on-done ev))))))
+        start-interval! (fn [ev]
+                          (when-let [t @interval-timer]
+                            (js/clearInterval t))
+                          (vreset! interval-timer
+                            (js/setInterval
+                              (fn []
+                                (when @press
+                                  (cond
+                                    (is-disabled?) (finish! ev false)
+                                    (not @paused?) (do-step! ev))))
+                              interval)))
+        off-pd (dom/on el "pointerdown"
+                 (fn [^js e]
+                   (when (and (nil? @press)
+                              (zero? (.-button e))
+                              (not (.-defaultPrevented e))
+                              (not (is-disabled?)))
+                     (let [raw-pt (.-pointerType e)
+                           pt (if (seq raw-pt) raw-pt "mouse")
+                           mouse? (= "mouse" pt)
+                           pid (.-pointerId e)
+                           start-x (.-clientX e)
+                           start-y (.-clientY e)
+                           bounds (when (fn? (.-getBoundingClientRect el))
+                                    (.getBoundingClientRect el))
+                           down-inside? (point-in-rect? start-x start-y bounds)
+                           track-mouse-buttons? (and mouse? (pos? (.-buttons e)))
+                           u-move (dom/on js/window "pointermove"
+                                    (fn [^js me]
+                                      (when (and @press (= pid (.-pointerId me)))
+                                        (cond
+                                          (and track-mouse-buttons? (zero? (.-buttons me)))
+                                          (finish! me false)
+
+                                          (and (not mouse?) (not @held?))
+                                          (when (> (js/Math.hypot (- (.-clientX me) start-x)
+                                                                  (- (.-clientY me) start-y))
+                                                   slop)
+                                            (finish! me true))
+
+                                          (and down-inside? (or mouse? @held?))
+                                          (vreset! paused?
+                                            (not (point-in-rect? (.-clientX me) (.-clientY me) bounds))))))
+                                    nil)
+                           u-up (dom/on js/window "pointerup"
+                                  (fn [^js ue]
+                                    (when (and @press (= pid (.-pointerId ue)))
+                                      (finish! ue false)))
+                                  nil)
+                           u-cancel (dom/on js/window "pointercancel"
+                                      (fn [^js ce]
+                                        (when (and @press (= pid (.-pointerId ce)))
+                                          (finish! ce true)))
+                                      nil)
+                           u-blur (dom/on js/window "blur"
+                                    (fn [^js be]
+                                      (when @press
+                                        (finish! be true)))
+                                    nil)
+                           u-lost (dom/on el "lostpointercapture"
+                                    (fn [^js le]
+                                      (when (and @press (= pid (.-pointerId le)))
+                                        (finish! le false)))
+                                    nil)
+                           u-leave (dom/on el "pointerleave"
+                                     (fn [_]
+                                       (when (and @press (or mouse? @held?))
+                                         (vreset! paused? true)))
+                                     nil)
+                           u-enter (dom/on el "pointerenter"
+                                     (fn [_]
+                                       (when (and @press (or mouse? @held?))
+                                         (vreset! paused? false)))
+                                     nil)
+                           u-ctx (when-not mouse?
+                                   (dom/on js/document "contextmenu"
+                                     (fn [^js ce]
+                                       (when @press
+                                         (.preventDefault ce)))
+                                     nil))
+                           cleanups [u-move u-up u-cancel u-blur u-lost u-leave u-enter u-ctx]]
+                       (vreset! held? false)
+                       (vreset! paused? false)
+                       (vreset! steps 0)
+                       (if mouse?
+                         (do
+                           (.preventDefault e)
+                           (let [captured? (boolean (capture-pointer! pid))]
+                             (vreset! press {:pid pid :mouse? true :captured? captured? :cleanups cleanups}))
+                           (do-step! e)
+                           (when @press
+                             (clear-timers!)
+                             (vreset! delay-timer
+                               (js/setTimeout
+                                 (fn []
+                                   (vreset! delay-timer nil)
+                                   (when @press
+                                     (if (is-disabled?)
+                                       (finish! e false)
+                                       (do
+                                         (vreset! held? true)
+                                         (start-interval! e)))))
+                                 delay))))
+                         (do
+                           ;; Touch/pen: do NOT preventDefault and do NOT step immediately
+                           ;; so native page scrolling remains uninterrupted.
+                           (vreset! press {:pid pid :mouse? false :captured? false :cleanups cleanups})
+                           (clear-timers!)
+                           (vreset! delay-timer
+                             (js/setTimeout
+                               (fn []
+                                 (vreset! delay-timer nil)
+                                 (when @press
+                                   (if (is-disabled?)
+                                     (finish! e true)
+                                     (do
+                                       (vreset! held? true)
+                                       (when (capture-pointer! pid)
+                                         (vswap! press assoc :captured? true))
+                                       (do-step! e)
+                                       (when @press
+                                         (if (is-disabled?)
+                                           (finish! e false)
+                                           (start-interval! e)))))))
+                               delay)))))))
+                 nil)
+        off-click (dom/on el "click"
+                    (fn [^js e]
+                      (cond
+                        (is-disabled?)
+                        (.preventDefault e)
+
+                        ;; Keyboard / screen-reader / programmatic click (detail === 0);
+                        ;; normal mouse clicks and touch taps have detail >= 1 and are
+                        ;; already handled by the pointer sequence above.
+                        (and (zero? (.-detail e))
+                             (not (.-defaultPrevented e)))
+                        (do
+                          (when on-step (on-step e))
+                          (when on-done (on-done e)))))
+                    nil)]
+    (fn []
+      (cleanup-press!)
+      (when off-pd (off-pd))
+      (when off-click (off-click)))))

@@ -14,7 +14,7 @@
     "src/test"]
    :extra-deps
    {org.clojure/clojure {:mvn/version "1.12.6"}
-    thheller/shadow-cljs {:mvn/version "3.5.11"}
+    thheller/shadow-cljs {:mvn/version "3.5.15"}
 
     ;; signals example
     town.lilac/flex

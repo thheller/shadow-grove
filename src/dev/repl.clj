@@ -17,7 +17,7 @@
       {}
       [(io/file "src" "main")
        (io/file "src" "dev")]
-      ["cljs" "cljc" "clj"]
+      ["cljs" "cljc" "clj" "css"]
       (fn [updates]
         (try
           (build/css-release)

@@ -1,0 +1,657 @@
+(ns shadow.grove.ui.dom
+  "Browser DOM utilities for UI behaviors (see doc/ui-sdk.md).
+   Ported from `@ui-sdk/core` `foundation/kernel/{modality,input-source,elements,order,events,inline-style}`:
+   - Event listener helpers, IME/RTL/Top-Layer/visibility/tabbable queries
+   - Global capture-phase input modality tracker (:keyboard/:mouse/:touch/:pen/:virtual/:programmatic)
+   - Multi-channel DOM attribute & inline-style-property patcher preserving author attributes & Shadow-CSS classes
+   - Static `@layer ui-sdk` reset included via `:shadow.css/include [\"shadow/grove/ui/base.css\"]`."
+  {:shadow.css/include ["shadow/grove/ui/base.css"]}
+  (:require
+    [clojure.string :as str]
+    [shadow.grove.ui.store :as store]))
+
+;; ============================================================================
+;; 1. Event & Environment Helpers
+;; ============================================================================
+
+(defn on
+  "Attaches a DOM event listener and returns a zero-arg cleanup fn."
+  [^js target ^string ev-type listener opts]
+  (when target
+    (.addEventListener target ev-type listener opts)
+    (fn []
+      (.removeEventListener target ev-type listener opts))))
+
+(defn is-composing? [^js e]
+  (boolean (and e (or (.-isComposing e) (= 229 (.-keyCode e))))))
+
+(defn is-rtl? [^js el]
+  (if (and el (exists? js/getComputedStyle))
+    (= "rtl" (.-direction (js/getComputedStyle el)))
+    false))
+
+(defn supports-top-layer? []
+  (and (exists? js/HTMLElement)
+       (fn? (.-showPopover (.-prototype js/HTMLElement)))))
+
+(defn active-element []
+  (when (exists? js/document)
+    (loop [^js el (.-activeElement js/document)]
+      (if (and el (.-shadowRoot el) (.-activeElement (.-shadowRoot el)))
+        (recur (.-activeElement (.-shadowRoot el)))
+        el))))
+
+(defn composed-contains? [^js container ^js target]
+  (when (and container target)
+    (loop [^js node target]
+      (cond
+        (nil? node) false
+        (identical? node container) true
+        (.-parentNode node) (recur (.-parentNode node))
+        (.-host node) (recur (.-host node))
+        :else false))))
+
+(defn el-visible? [^js el]
+  (boolean
+    (and el
+         (.-isConnected el)
+         (nil? (.closest el "[inert]"))
+         (if (fn? (.-checkVisibility el))
+           (.checkVisibility el #js {:visibilityProperty true})
+           (and (nil? (.closest el "[hidden]"))
+                (if (exists? js/getComputedStyle)
+                  (let [^js cs (js/getComputedStyle el)]
+                    (and (not= "none" (.-display cs))
+                         (not= "hidden" (.-visibility cs))
+                         (not= "collapse" (.-visibility cs))))
+                  true))))))
+
+(defn el-usable? [^js el]
+  (boolean
+    (and (el-visible? el)
+         (not (.-disabled el))
+         (not= "true" (.getAttribute el "aria-disabled")))))
+
+(def tabbable-selector
+  (str "a[href],area[href],button:not([disabled]),input:not([disabled]):not([type='hidden']),"
+       "select:not([disabled]),textarea:not([disabled]),summary,[contenteditable]:not([contenteditable='false']),"
+       "[tabindex]:not([tabindex='-1'])"))
+
+(defn tabbables
+  "Returns connected, visible, non-inert tabbable HTMLElements within `root`."
+  [^js root]
+  (if-not root
+    []
+    (let [^js nodes (.querySelectorAll root tabbable-selector)
+          n (.-length nodes)]
+      (loop [i 0
+             acc (transient [])]
+        (if (= i n)
+          (persistent! acc)
+          (let [^js el (aget nodes i)]
+            (if (and (el-visible? el)
+                     (not= "-1" (.getAttribute el "tabindex"))
+                     (not= "true" (.getAttribute el "aria-disabled")))
+              (recur (inc i) (conj! acc el))
+              (recur (inc i) acc))))))))
+
+(defn collect-accessible-text [^js node]
+  (let [sb #js []]
+    (letfn [(walk [^js n]
+              (loop [^js c (.-firstChild n)]
+                (when c
+                  (case (.-nodeType c)
+                    3 (.push sb (.-nodeValue c))
+                    1 (when-not (or (.hasAttribute c "hidden")
+                                    (= "true" (.getAttribute c "aria-hidden")))
+                        (if (.-firstElementChild c)
+                          (walk c)
+                          (.push sb (or (.-textContent c) ""))))
+                    nil)
+                  (recur (.-nextSibling c)))))]
+      (walk node))
+    (.join sb "")))
+
+(defn element-label
+  "Extracts accessible text from `el`, skipping hidden and aria-hidden descendants."
+  [^js el]
+  (when el
+    (let [raw (if (= "true" (.getAttribute el "aria-hidden"))
+                ""
+                (if (.-firstElementChild el)
+                  (collect-accessible-text el)
+                  (or (.-textContent el) "")))
+          cleaned (-> raw (str/replace #"\s+" " ") str/trim)]
+      (if (seq cleaned)
+        cleaned
+        (or (.getAttribute el "aria-label") "")))))
+
+;; ============================================================================
+;; 2. DOM Ordering
+;; ============================================================================
+
+(defn is-after?
+  "True when DOM node `b` follows `a` in document order."
+  [^js a ^js b]
+  (boolean
+    (and a b (not (identical? a b))
+         (pos? (bit-and (.compareDocumentPosition a b)
+                        js/Node.DOCUMENT_POSITION_FOLLOWING)))))
+
+(defn in-document-order
+  "Sorts a collection of entries (each having `:el`) into live DOM document order."
+  [entries]
+  (let [v (vec entries)]
+    (if (<= (count v) 1)
+      v
+      (vec
+        (sort
+          (fn [a b]
+            (let [^js ea (:el a)
+                  ^js eb (:el b)]
+              (cond
+                (identical? ea eb) 0
+                (or (nil? ea) (nil? eb)) 0
+                (is-after? ea eb) -1
+                :else 1)))
+          v)))))
+
+(defn elements-in-order
+  "Returns connected bound parts for `slot-kw` from `ctx` in live document order."
+  [ctx slot-kw]
+  (let [get-parts (:parts ctx)
+        connected (into [] (filter (fn [{:keys [^js el]}] (and el (.-isConnected el)))) (get-parts slot-kw))]
+    (in-document-order connected)))
+
+;; ============================================================================
+;; 3. Global Input Modality Tracker
+;; ============================================================================
+
+(defonce modality-state
+  (atom {:installed? false
+         :last-source :programmatic
+         :keyboard? false
+         :programmatic-focus? false
+         :window-left? false}))
+
+(defn track-input!
+  "Lazily installs document-level capture listeners to track input modality."
+  []
+  (when (and (exists? js/window) (not (:installed? @modality-state)))
+    (swap! modality-state assoc :installed? true)
+    (.addEventListener js/window "keydown"
+      (fn [^js e]
+        (swap! modality-state assoc :window-left? false)
+        (when-not (or (.-metaKey e) (.-ctrlKey e) (.-altKey e))
+          (swap! modality-state assoc :last-source :keyboard :keyboard? true)))
+      true)
+    (.addEventListener js/window "pointerdown"
+      (fn [^js e]
+        (let [pt (case (.-pointerType e)
+                   "touch" :touch
+                   "pen" :pen
+                   :mouse)]
+          (swap! modality-state assoc :last-source pt :keyboard? false :window-left? false)))
+      true)
+    (.addEventListener js/window "touchstart"
+      (fn [_]
+        (swap! modality-state assoc :last-source :touch :keyboard? false :window-left? false))
+      #js {:capture true :passive true})
+    (.addEventListener js/window "blur"
+      (fn [^js e]
+        (when (identical? js/window (.-target e))
+          (swap! modality-state assoc :window-left? true))))))
+
+(defn synthetic-pointer-event? [^js e]
+  (boolean
+    (and e
+         (or (and (= "click" (.-type e)) (zero? (.-detail e)))
+             (and (= "pointerdown" (.-type e))
+                  (zero? (.-width e))
+                  (zero? (.-height e))
+                  (zero? (.-pressure e)))))))
+
+(defn source-of
+  "Infers input modality keyword (:keyboard, :mouse, :touch, :pen, :virtual, :programmatic)
+   from a DOM event or recent global modality."
+  [^js event]
+  (track-input!)
+  (cond
+    (nil? event) :programmatic
+    (instance? js/KeyboardEvent event) :keyboard
+    (synthetic-pointer-event? event) (if (:keyboard? @modality-state) :keyboard :virtual)
+    (some? (.-pointerType event)) (case (.-pointerType event)
+                                    "touch" :touch
+                                    "pen" :pen
+                                    "mouse" :mouse
+                                    (or (:last-source @modality-state) :mouse))
+    (instance? js/MouseEvent event) (if (= :touch (:last-source @modality-state)) :touch :mouse)
+    :else (or (:last-source @modality-state) :programmatic)))
+
+(defn focus-from-keyboard? []
+  (track-input!)
+  (let [st @modality-state]
+    (boolean (and (:keyboard? st)
+                  (not (:programmatic-focus? st))
+                  (not (:window-left? st))))))
+
+(defn move-focus!
+  "Programmatically moves focus to `el` without scrolling unless requested."
+  [^js el {:keys [prevent-scroll?] :or {prevent-scroll? true}}]
+  (when (and el (fn? (.-focus el)))
+    (swap! modality-state assoc :programmatic-focus? true)
+    (try
+      (.focus el #js {:preventScroll (boolean prevent-scroll?)})
+      (finally
+        (swap! modality-state assoc :programmatic-focus? false)))))
+
+(defn restore-focus! [^js el]
+  (move-focus! el {:prevent-scroll? true}))
+
+;; ============================================================================
+;; 4. Multi-Channel DOM Attribute & Inline-Style Patcher
+;; ============================================================================
+
+(defonce channel-store (js/WeakMap.))
+
+(def empty-el-state
+  {:order []
+   :channels {}
+   :baseline {}
+   :style-baseline {}
+   :author-owned #{}
+   :applied {}
+   :applied-style {}})
+
+(defn normalize-el-state [st]
+  (if (and (map? st) (contains? st :channels))
+    st
+    empty-el-state))
+
+(defn get-el-channels [^js el]
+  (or (.get channel-store el)
+      (let [m (atom empty-el-state)]
+        (.set channel-store el m)
+        m)))
+
+(defn text-field? [^js el]
+  (let [tag (.-localName el)]
+    (or (= "textarea" tag)
+        (and (= "input" tag) (not= "file" (.-type el))))))
+
+(defn attr-value->string [v]
+  (cond
+    (nil? v) nil
+    (false? v) nil
+    (true? v) ""
+    :else (str v)))
+
+(defn split-id-tokens [s]
+  (when (and (string? s) (not (str/blank? s)))
+    (remove str/blank? (str/split (str/trim s) #"\s+"))))
+
+(defn merge-idref-values [baseline-val ordered-vals]
+  (let [tokens (loop [sources (if (some? baseline-val)
+                                (cons baseline-val ordered-vals)
+                                ordered-vals)
+                      seen #{}
+                      acc (transient [])]
+                 (if (seq sources)
+                   (let [s (first sources)
+                         [seen' acc']
+                         (reduce
+                           (fn [[sn ac] tok]
+                             (if (contains? sn tok)
+                               [sn ac]
+                               [(conj sn tok) (conj! ac tok)]))
+                           [seen acc]
+                           (split-id-tokens s))]
+                     (recur (next sources) seen' acc'))
+                   (persistent! acc)))]
+    (when (seq tokens)
+      (str/join " " tokens))))
+
+(defn normalize-attrs-map [attrs-map]
+  (if (seq attrs-map)
+    (reduce-kv
+      (fn [acc k v]
+        (if (= k :style)
+          acc
+          (let [sval (attr-value->string v)]
+            (if (some? sval)
+              (assoc acc k sval)
+              acc))))
+      {}
+      attrs-map)
+    {}))
+
+(defn normalize-style-map [style-map]
+  (if (seq style-map)
+    (reduce-kv
+      (fn [acc k v]
+        (if (some? v)
+          (assoc acc (name k) (str v))
+          acc))
+      {}
+      style-map)
+    {}))
+
+(defn first-channel-val [k order channels]
+  (let [n (count order)]
+    (loop [i 0]
+      (when (< i n)
+        (let [ch (nth order i)
+              attrs (:attrs (get channels ch))]
+          (if (contains? attrs k)
+            (get attrs k)
+            (recur (inc i))))))))
+
+(defn last-channel-val [k order channels]
+  (loop [i (dec (count order))]
+    (when (>= i 0)
+      (let [ch (nth order i)
+            attrs (:attrs (get channels ch))]
+        (if (contains? attrs k)
+          (get attrs k)
+          (recur (dec i)))))))
+
+(defn last-channel-style-val [prop order channels]
+  (loop [i (dec (count order))]
+    (when (>= i 0)
+      (let [ch (nth order i)
+            st-map (:style (get channels ch))]
+        (if (contains? st-map prop)
+          (get st-map prop)
+          (recur (dec i)))))))
+
+(defn compute-effective-attr [k order channels baseline]
+  (cond
+    ;; IDREF attributes: merge distinct tokens across author baseline + ordered channels
+    (contains? store/idref-attrs k)
+    (let [ch-vals (keep (fn [ch]
+                          (let [attrs (:attrs (get channels ch))]
+                            (when (contains? attrs k)
+                              (get attrs k))))
+                        order)
+          has-any-ch? (boolean (seq ch-vals))
+          base-val (get baseline k)]
+      {:has-channel? has-any-ch?
+       :value (merge-idref-values base-val ch-vals)})
+
+    ;; Mutually exclusive :data-open / :data-closed: any open channel wins and suppresses :data-closed
+    (or (= k :data-open) (= k :data-closed))
+    (let [open-v (first-channel-val :data-open order channels)
+          closed-v (first-channel-val :data-closed order channels)
+          any-ch? (or (some? open-v) (some? closed-v))]
+      (if any-ch?
+        (if (= k :data-open)
+          {:has-channel? true :value open-v}
+          {:has-channel? true :value (when (nil? open-v) closed-v)})
+        {:has-channel? false :value (get baseline k)}))
+
+    ;; Deterministic first-channel-wins identity attributes
+    (or (= k :data-slot) (= k :id))
+    (let [v (first-channel-val k order channels)]
+      (if (some? v)
+        {:has-channel? true :value v}
+        {:has-channel? false :value (get baseline k)}))
+
+    ;; General non-IDREF attributes: last registered channel wins
+    :else
+    (let [v (last-channel-val k order channels)]
+      (if (some? v)
+        {:has-channel? true :value v}
+        {:has-channel? false :value (get baseline k)}))))
+
+(defn strip-attr-from-channels [channels attr-kw]
+  (reduce-kv
+    (fn [acc ch entry]
+      (let [attrs (:attrs entry)]
+        (if (contains? attrs attr-kw)
+          (let [attrs' (dissoc attrs attr-kw)]
+            (assoc acc ch (if (seq attrs')
+                            (assoc entry :attrs attrs')
+                            (dissoc entry :attrs))))
+          (assoc acc ch entry))))
+    {}
+    channels))
+
+(defn sync-author-owned-attrs!
+  "Reconciles `store/author-owned-attrs` on `el` against live DOM values.
+   - If the DOM attribute differs from what channels last applied, drops it from all channels
+     and records it in `:author-owned` so future primitive updates never clobber it.
+   - If a previously author-owned attribute was removed from the DOM, clears its ownership.
+   Returns true when any previously author-owned attribute was cleared (so callers can re-apply defaults)."
+  [^js el]
+  (boolean
+    (when-let [ch-atom (and el (.get channel-store el))]
+      (let [st (normalize-el-state @ch-atom)
+            applied (:applied st)
+            author-owned (:author-owned st)
+            newly-owned (reduce-kv
+                          (fn [acc k prev-val]
+                            (if (contains? store/author-owned-attrs k)
+                              (let [cur (.getAttribute el (name k))]
+                                (if (and (some? cur) (not= cur prev-val))
+                                  (assoc acc k cur)
+                                  acc))
+                              acc))
+                          {}
+                          applied)
+            cleared (reduce
+                      (fn [acc k]
+                        (if (and (contains? store/author-owned-attrs k)
+                                 (nil? (.getAttribute el (name k))))
+                          (conj acc k)
+                          acc))
+                      #{}
+                      author-owned)]
+        (when (or (seq newly-owned) (seq cleared))
+          (swap! ch-atom
+            (fn [st0]
+              (let [s1 (normalize-el-state st0)
+                    s2 (reduce-kv
+                         (fn [s k cur]
+                           (-> s
+                               (update :author-owned conj k)
+                               (update :applied dissoc k)
+                               (update :channels strip-attr-from-channels k)
+                               (assoc-in [:baseline k] cur)))
+                         s1
+                         newly-owned)]
+                (reduce
+                  (fn [s k]
+                    (-> s
+                        (update :author-owned disj k)
+                        (update :baseline dissoc k)))
+                  s2
+                  cleared)))))
+        (seq cleared)))))
+
+(defn set-dom-attr! [^js el k aname current next-val]
+  (when (not= current next-val)
+    (when (and (= k :value) (text-field? el) (not= (.-value el) next-val))
+      (set! (.-value el) next-val))
+    (.setAttribute el aname next-val)))
+
+(defn apply-channel! [^js el attrs-map channel release?]
+  (when el
+    (let [existing-atom (.get channel-store el)
+          raw-next-attrs (if release? {} (normalize-attrs-map attrs-map))
+          raw-next-style (if release? {} (normalize-style-map (:style attrs-map)))]
+      (when (or existing-atom (seq raw-next-attrs) (seq raw-next-style))
+        (let [ch-atom (or existing-atom (get-el-channels el))
+              st (normalize-el-state @ch-atom)
+              prev-entry (get-in st [:channels channel])
+              prev-attrs (or (:attrs prev-entry) {})
+              prev-style (or (:style prev-entry) {})]
+          (when (or release? prev-entry (seq raw-next-attrs) (seq raw-next-style))
+            (let [base-touched (into (set (keys prev-attrs)) (keys raw-next-attrs))
+                  touched-attrs (if (or (contains? base-touched :data-open)
+                                        (contains? base-touched :data-closed))
+                                  (conj base-touched :data-open :data-closed)
+                                  base-touched)
+                  touched-style (into (set (keys prev-style)) (keys raw-next-style))
+
+                  ;; 1. Detect author-owned attrs and capture baselines before DOM writes
+                  {:keys [channels baseline author-owned applied next-attrs]}
+                  (reduce
+                    (fn [{:keys [channels baseline author-owned applied next-attrs] :as acc} k]
+                      (let [aname (name k)
+                            current (.getAttribute el aname)
+                            applied-has? (contains? applied k)
+                            prev-applied (get applied k)]
+                        (if (contains? store/author-owned-attrs k)
+                          (cond
+                            (contains? author-owned k)
+                            (if (some? current)
+                              (assoc acc :next-attrs (dissoc next-attrs k))
+                              (assoc acc
+                                :author-owned (disj author-owned k)
+                                :baseline (dissoc baseline k)))
+
+                            (and (not applied-has?) (some? current))
+                            (assoc acc
+                              :author-owned (conj author-owned k)
+                              :baseline (assoc baseline k current)
+                              :next-attrs (dissoc next-attrs k))
+
+                            (and applied-has? (some? current) (not= current prev-applied))
+                            (assoc acc
+                              :author-owned (conj author-owned k)
+                              :baseline (assoc baseline k current)
+                              :applied (dissoc applied k)
+                              :channels (strip-attr-from-channels channels k)
+                              :next-attrs (dissoc next-attrs k))
+
+                            :else
+                            acc)
+                          (cond
+                            (and (not applied-has?) (some? current) (not (contains? baseline k)))
+                            (assoc acc :baseline (assoc baseline k current))
+
+                            (and applied-has?
+                                 (contains? store/idref-attrs k)
+                                 (not= current prev-applied))
+                            (assoc acc
+                              :baseline (if (and (string? current) (not (str/blank? current)))
+                                          (assoc baseline k current)
+                                          (dissoc baseline k)))
+
+                            :else
+                            acc))))
+                    {:channels (:channels st)
+                     :baseline (:baseline st)
+                     :author-owned (:author-owned st)
+                     :applied (:applied st)
+                     :next-attrs raw-next-attrs}
+                    touched-attrs)
+
+                  style-baseline
+                  (reduce
+                    (fn [sb prop]
+                      (if (or (contains? (:applied-style st) prop)
+                              (contains? sb prop))
+                        sb
+                        (let [cur-v (.. el -style (getPropertyValue prop))]
+                          (if (not (str/blank? cur-v))
+                            (assoc sb prop cur-v)
+                            sb))))
+                    (:style-baseline st)
+                    touched-style)
+
+                  ;; 2. Update channel map and registration order
+                  next-entry (cond-> {}
+                               (seq next-attrs) (assoc :attrs next-attrs)
+                               (seq raw-next-style) (assoc :style raw-next-style))
+                  channels' (if release?
+                              (dissoc channels channel)
+                              (if (or (seq next-entry) (contains? channels channel))
+                                (assoc channels channel next-entry)
+                                channels))
+                  order0 (:order st)
+                  order' (if release?
+                           (filterv #(not= % channel) order0)
+                           (if (and (contains? channels' channel)
+                                    (not (some #(= % channel) order0)))
+                             (conj order0 channel)
+                             order0))
+
+                  ;; 3. Reconcile all touched DOM attributes across ordered channels + baseline
+                  [applied' baseline']
+                  (reduce
+                    (fn [[ap bl] k]
+                      (if (contains? author-owned k)
+                        [ap bl]
+                        (let [{:keys [has-channel? value]} (compute-effective-attr k order' channels' bl)
+                              aname (name k)
+                              current (.getAttribute el aname)
+                              had-applied? (contains? ap k)
+                              prev-applied (get ap k)]
+                          (if (some? value)
+                            (if has-channel?
+                              (do
+                                (set-dom-attr! el k aname current value)
+                                [(assoc ap k value) bl])
+                              (do
+                                (when (or (not had-applied?) (= current prev-applied))
+                                  (set-dom-attr! el k aname current value))
+                                [(dissoc ap k) (dissoc bl k)]))
+                            (do
+                              (when (and (some? current)
+                                         (or (not had-applied?) (= current prev-applied)))
+                                (.removeAttribute el aname))
+                              [(dissoc ap k) (if has-channel? bl (dissoc bl k))])))))
+                    [applied baseline]
+                    touched-attrs)
+
+                  ;; 4. Reconcile touched inline style properties across ordered channels + baseline
+                  [applied-style' style-baseline']
+                  (reduce
+                    (fn [[ap-st sb] prop]
+                      (let [ch-val (last-channel-style-val prop order' channels')
+                            current-val (.. el -style (getPropertyValue prop))
+                            had-applied? (contains? ap-st prop)
+                            prev-applied (get ap-st prop)]
+                        (if (some? ch-val)
+                          (do
+                            (when (not= current-val ch-val)
+                              (.. el -style (setProperty prop ch-val)))
+                            [(assoc ap-st prop (.. el -style (getPropertyValue prop))) sb])
+                          (do
+                            (when (or (not had-applied?) (= current-val prev-applied))
+                              (if (contains? sb prop)
+                                (.. el -style (setProperty prop (get sb prop)))
+                                (.. el -style (removeProperty prop))))
+                            [(dissoc ap-st prop) (dissoc sb prop)]))))
+                    [(:applied-style st) style-baseline]
+                    touched-style)
+
+                  next-state {:order order'
+                              :channels channels'
+                              :baseline baseline'
+                              :style-baseline style-baseline'
+                              :author-owned author-owned
+                              :applied applied'
+                              :applied-style applied-style'}]
+              (if (and (empty? order')
+                       (empty? channels')
+                       (empty? applied')
+                       (empty? applied-style'))
+                (.delete channel-store el)
+                (reset! ch-atom next-state)))))))))
+
+(defn apply-attrs!
+  "Patches `attrs-map` onto `el` under `channel`, reconciling across all channels on `el`:
+   - Preserves Shadow-CSS `:class`, unrelated author attributes, and pre-existing author baselines.
+   - Merges space-separated ID tokens across author baseline + ordered channels for `store/idref-attrs`.
+   - Keeps `:data-slot` and `:id` stable (first channel wins) and `:data-open`/`:data-closed` mutually exclusive.
+   - Handles `:style` maps via individual `style.setProperty` / `removeProperty` with multi-channel restoration.
+   - Preserves author-supplied `store/author-owned-attrs` regardless of attribute order."
+  [^js el attrs-map channel]
+  (apply-channel! el attrs-map channel false))
+
+(defn release-attrs!
+  "Removes `channel` from `el`, restoring attributes and inline styles from remaining channels or author baselines."
+  [^js el channel]
+  (apply-channel! el {} channel true))

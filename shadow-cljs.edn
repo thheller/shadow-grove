@@ -70,16 +70,17 @@
   :test
   {:target :browser-test
    :test-dir "out/browser-test"
+   :ns-regexp "^shadow\\.grove\\.ui\\..+-test$"
    :compiler-options {:output-feature-set :es-next}}
 
   ;; all library tests, run in node using jsdom
   ;; node out/node-test/test.js
   ;; node out/node-test/test.js --test=shadow.grove.kv-test (one ns or var, --list shows all)
-  ;; examples.*-test belong to :examples-test
+  ;; examples.*-test belong to :examples-test; browser-only tests belong to :test
   :node-test
   {:target :node-test
    :output-to "out/node-test/test.js"
-   :ns-regexp "^shadow\\..+-test$"}
+   :ns-regexp "^shadow\\.(?!.*\\.browser-test$).+-test$"}
 
   :bench-db
   {:target :node-script
@@ -154,6 +155,11 @@
     :slot-provider {:init-fn examples.slot-provider/init :depends-on #{:shared}}
     :signals {:init-fn examples.signals/init :depends-on #{:shared}}
     :overview {:init-fn examples.overview/init :depends-on #{:shared}}
+    :ui-sdk {:init-fn examples.ui-sdk/init :depends-on #{:shared}}
+    :ui-controls {:init-fn examples.ui-controls/init :depends-on #{:shared}}
+    :ui-disclosure {:init-fn examples.ui-disclosure/init :depends-on #{:shared}}
+    :ui-overlays {:init-fn examples.ui-overlays/init :depends-on #{:shared}}
+    :ui-select {:init-fn examples.ui-select/init :depends-on #{:shared}}
     :lazy-loading {:init-fn examples.lazy-loading/init :depends-on #{:shared}}
     ;; loaded on demand by lazy/use
     :lazy-loading-heavy {:entries [examples.lazy-loading.heavy] :depends-on #{:lazy-loading}}}

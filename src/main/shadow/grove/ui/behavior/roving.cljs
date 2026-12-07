@@ -1,0 +1,272 @@
+(ns shadow.grove.ui.behavior.roving
+  "Composable roving-tabindex focus and sliding active indicator behaviors (see doc/ui-sdk.md).
+   Ported from `@ui-sdk/core` `foundation/{focus/roving,motion/indicator}`.
+   Used by Segmented Control, Tabs, Radio Group, Toolbar, and Preset Strips."
+  (:require
+    [shadow.cljs.modern :as modern]
+    [shadow.grove.ui.dom :as dom]
+    [shadow.grove.ui.math :as math]
+    [shadow.grove.ui.protocols :as p]
+    [shadow.grove.ui.store :as store]))
+
+;; ============================================================================
+;; 1. Roving Focus Behavior
+;; ============================================================================
+
+(modern/defclass RovingFocus
+  (field ctx)
+  (field store)
+  (field slot)
+  (field stop-key)
+  (field orientation-fn)
+  (field loop-fn)
+  (field ^boolean remember? false)
+  (field disabled-fn)
+  (field preferred-fn)
+  (field remembered nil)
+  (field holder nil)
+  (field ^boolean moving? false)
+
+  (constructor [this init-ctx opts]
+    (let [{:keys [key orientation loop? disabled? preferred?]
+           :or {key :stop
+                orientation (constantly :horizontal)
+                loop? (constantly true)
+                disabled? (fn [part] (boolean (get-in part [:props :disabled?])))
+                preferred? (constantly false)}} opts
+          st (:store init-ctx)
+          on-destroy (:on-destroy init-ctx)]
+      (set! ctx init-ctx)
+      (set! store st)
+      (set! slot (:slot opts))
+      (set! stop-key key)
+      (set! orientation-fn orientation)
+      (set! loop-fn loop?)
+      (set! remember? (boolean (:remember? opts false)))
+      (set! disabled-fn disabled?)
+      (set! preferred-fn preferred?)
+      (let [unsub (store/store-subscribe st
+                    (fn [{:keys [changed]}]
+                      (when (and (not moving?) (not (contains? changed stop-key)))
+                        (p/-roving-check! this)))
+                    {})]
+        (on-destroy unsub))))
+
+  Object
+  (set-stop! [_ k]
+    (set! moving? true)
+    (try
+      (store/store-set! store {stop-key k})
+      (finally
+        (set! moving? false))))
+
+  (compute-stop [this]
+    (let [items (p/-roving-items this)]
+      (when (seq items)
+        (let [cands (mapv (fn [entry]
+                            {:key (:key entry)
+                             :disabled? (boolean (disabled-fn entry))
+                             :focusable? (dom/el-visible? (:el entry))
+                             :preferred? (boolean (preferred-fn entry))})
+                      items)
+              held (if remember?
+                     remembered
+                     (some #(when (identical? (:el %) holder) (:key %)) items))]
+          (math/roving-stop cands held)))))
+
+  p/IRoving
+  (-roving-items [_]
+    (dom/elements-in-order ctx slot))
+
+  (-roving-check! [this]
+    (let [next-stop (.compute-stop this)]
+      (when (some? next-stop)
+        (.set-stop! this next-stop))))
+
+  (-roving-tab-index [this state part]
+    (let [cur-stop (get state stop-key)]
+      (if (some? cur-stop)
+        (if (= cur-stop (:key part)) "0" "-1")
+        (let [items (p/-roving-items this)
+              cands (if (seq items)
+                      (mapv (fn [e]
+                              {:key (:key e)
+                               :disabled? (boolean (disabled-fn e))
+                               :focusable? true
+                               :preferred? (boolean (preferred-fn e))})
+                        items)
+                      [{:key (:key part)
+                        :disabled? (boolean (disabled-fn part))
+                        :focusable? true
+                        :preferred? (boolean (preferred-fn part))}])
+              chosen (math/roving-stop cands remembered)]
+          (if (= chosen (:key part)) "0" "-1")))))
+
+  (-roving-focus! [this item-key]
+    (let [items (p/-roving-items this)]
+      (if (nil? item-key)
+        (let [stop-k (or (get (store/store-get store) stop-key) (.compute-stop this))
+              target (or (some #(when (= (:key %) stop-k) (:el %)) items)
+                         (:el (first (remove disabled-fn items))))]
+          (dom/move-focus! target {:prevent-scroll? false}))
+        (let [target (some #(when (= (:key %) item-key) (:el %)) items)]
+          (.set-stop! this item-key)
+          (dom/move-focus! target {:prevent-scroll? false})))))
+
+  (-roving-keydown [this ^js event ^js el]
+    (when-not (or (.-defaultPrevented event)
+                  (.-altKey event)
+                  (.-ctrlKey event)
+                  (.-metaKey event))
+      (let [orient (orientation-fn)
+            step (math/step-for (.-key event) orient (dom/is-rtl? el))]
+        (when (some? step)
+          (let [all (filterv (fn [e] (and (not (disabled-fn e)) (dom/el-visible? (:el e))))
+                      (p/-roving-items this))
+                idx (loop [i 0]
+                      (cond
+                        (= i (count all)) -1
+                        (identical? (:el (nth all i)) el) i
+                        :else (recur (inc i))))]
+            (when (>= idx 0)
+              (let [from (nth all idx)
+                    next-idx (math/move-index idx step (count all) (boolean (loop-fn)))
+                    to (when (some? next-idx) (nth all next-idx))]
+                (when to
+                  (.preventDefault event)
+                  (when remember?
+                    (set! remembered (:key to)))
+                  (.set-stop! this (:key to))
+                  (when-not (identical? (:el to) (:el from))
+                    (dom/move-focus! (:el to) {:prevent-scroll? false}))
+                  {:key (:key to)
+                   :from (:key from)
+                   :el (:el to)
+                   :shift? (boolean (.-shiftKey event))}))))))))
+
+  (-roving-bind [this ^js el part]
+    (let [k (:key part)
+          off-focus (dom/on el "focus"
+                      (fn [_]
+                        (set! holder el)
+                        (when remember?
+                          (set! remembered k))
+                        (.set-stop! this k))
+                      nil)
+          off-blur (dom/on el "blur"
+                     (fn [_]
+                       (when (identical? holder el)
+                         (set! holder nil)
+                         (when-not remember?
+                           (p/-roving-check! this))))
+                     nil)]
+      (js/queueMicrotask #(p/-roving-check! this))
+      (fn []
+        (when off-focus (off-focus))
+        (when off-blur (off-blur))
+        (let [had-focus? (or (identical? (dom/active-element) el)
+                             (identical? holder el))]
+          (when (identical? holder el)
+            (set! holder nil))
+          (js/queueMicrotask
+            (fn []
+              (p/-roving-check! this)
+              (when had-focus?
+                (let [next-k (get (store/store-get store) stop-key)
+                      next-el (some #(when (= (:key %) next-k) (:el %)) (p/-roving-items this))]
+                  (when next-el
+                    (dom/move-focus! next-el {:prevent-scroll? true})))))))))))
+
+(defn create-roving-focus
+  "Creates a `RovingFocus` controller implementing `p/IRoving` on `ctx`.
+   Options:
+     :slot         - slot keyword of items (e.g. :item, :tab)
+     :key          - state key storing the active tab-stop key (default :stop)
+     :orientation  - fn returning :horizontal | :vertical | :both
+     :loop?        - fn returning boolean (default true)
+     :remember?    - whether to remember last focused item on blur (default false)
+     :disabled?    - (fn [part-entry] bool)
+     :preferred?   - (fn [part-entry] bool) e.g. currently selected item"
+  [ctx opts]
+  (RovingFocus. ctx (or opts {})))
+
+;; ============================================================================
+;; 2. Sliding Active Indicator Behavior
+;; ============================================================================
+
+(defn direction-between
+  "Computes activation direction (:left, :right, :up, :down, :none) between two DOMRects."
+  [^js from-rect ^js to-rect orientation]
+  (if (or (nil? from-rect) (nil? to-rect))
+    :none
+    (if (= orientation :vertical)
+      (cond
+        (> (.-top to-rect) (.-top from-rect)) :down
+        (< (.-top to-rect) (.-top from-rect)) :up
+        :else :none)
+      (cond
+        (> (.-left to-rect) (.-left from-rect)) :right
+        (< (.-left to-rect) (.-left from-rect)) :left
+        :else :none))))
+
+(defn measure-relative-box [^js item-el ^js list-el]
+  (when (and item-el list-el (.-isConnected item-el) (.-isConnected list-el))
+    (let [^js ir (.getBoundingClientRect item-el)
+          ^js lr (.getBoundingClientRect list-el)
+          left (+ (- (.-left ir) (.-left lr)) (.-scrollLeft list-el) (- (.-clientLeft list-el)))
+          top (+ (- (.-top ir) (.-top lr)) (.-scrollTop list-el) (- (.-clientTop list-el)))]
+      {:left left
+       :top top
+       :width (.-width ir)
+       :height (.-height ir)})))
+
+(defn bind-indicator!
+  "Tracks an active element inside a list container and writes CSS custom properties
+   (--indicator-left, --indicator-top, --indicator-width, --indicator-height) plus data-visible."
+  [^js el {:keys [list-el active-el subscribe-fn prefix]
+           :or {prefix "--indicator-"}}]
+  (let [observed-list (volatile! nil)
+        observed-active (volatile! nil)
+        ro-ref (volatile! nil)
+        sync-observers! (fn [^js cur-list ^js cur-active]
+                          (when-let [^js ro @ro-ref]
+                            (let [^js prev-list @observed-list
+                                  ^js prev-active @observed-active]
+                              (when-not (identical? cur-list prev-list)
+                                (when (and prev-list (not (identical? prev-list cur-active)))
+                                  (.unobserve ro prev-list))
+                                (vreset! observed-list cur-list)
+                                (when cur-list
+                                  (.observe ro cur-list)))
+                              (when-not (identical? cur-active prev-active)
+                                (when (and prev-active (not (identical? prev-active cur-list)))
+                                  (.unobserve ro prev-active))
+                                (vreset! observed-active cur-active)
+                                (when (and cur-active (not (identical? cur-active cur-list)))
+                                  (.observe ro cur-active))))))
+        write! (fn []
+                 (let [^js cur-active (active-el)
+                       ^js cur-list (list-el)
+                       box (measure-relative-box cur-active cur-list)]
+                   (sync-observers! cur-list cur-active)
+                   (if box
+                     (do
+                       (.. el -style (setProperty (str prefix "left") (str (.toFixed (:left box) 2) "px")))
+                       (.. el -style (setProperty (str prefix "top") (str (.toFixed (:top box) 2) "px")))
+                       (.. el -style (setProperty (str prefix "width") (str (.toFixed (:width box) 2) "px")))
+                       (.. el -style (setProperty (str prefix "height") (str (.toFixed (:height box) 2) "px")))
+                       (.setAttribute el "data-visible" ""))
+                     (.removeAttribute el "data-visible"))))
+        ^js ro (when (exists? js/ResizeObserver)
+                 (js/ResizeObserver. (fn [_] (write!))))
+        _ (vreset! ro-ref ro)
+        unsub (when subscribe-fn (subscribe-fn write!))
+        raf-id (js/requestAnimationFrame write!)]
+    (sync-observers! (list-el) (active-el))
+    (fn []
+      (js/cancelAnimationFrame raf-id)
+      (when unsub (unsub))
+      (vreset! observed-list nil)
+      (vreset! observed-active nil)
+      (vreset! ro-ref nil)
+      (when ro (.disconnect ro)))))

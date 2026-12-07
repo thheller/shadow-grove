@@ -1,0 +1,25 @@
+@layer ui-sdk {
+  :where([data-slot][hidden]:not([hidden="until-found"])) {
+    display: none !important;
+  }
+
+  :where([data-slot][popover]) {
+    inset: auto;
+    width: auto;
+    height: auto;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    overflow: visible;
+    color: inherit;
+    background: none;
+  }
+
+  :where([data-slot$="-backdrop"][popover]) {
+    inset: 0;
+    width: auto;
+    height: auto;
+  }
+}

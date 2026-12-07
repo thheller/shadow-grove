@@ -140,6 +140,10 @@
 ;;   `(ref node)` ([effects](/effects/), [refs](/refs/)). After a tx: an fx ([fx](/fx/)).
 ;; - Markup, attributes, `css`: [markup](/markup/). Collections: [lists](/lists/).
 ;;   Hundreds of rows and more: [vlist](/vlist/).
+;; - Headless accessible UI primitives (switches, sliders, tabs, accordions, dialogs,
+;;   drawers, popovers, tooltips, selects, toasts): `shadow.grove.ui` ([ui-sdk](/ui-sdk/),
+;;   [ui-controls](/ui-controls/), [ui-disclosure](/ui-disclosure/),
+;;   [ui-overlays](/ui-overlays/), [ui-select](/ui-select/)).
 ;; - Code loaded on demand: [lazy-loading](/lazy-loading/).
 ;; - URLs and navigation: `history/init!` and `:ui/route!` ([routing](/routing/)).
 ;; - A user action that hits the server: `queue-fx` an http-fx request, the success
@@ -167,6 +171,7 @@
 ;; | `[shadow.grove.websocket :as ws]` | `ws/init!`, `ws/connect!`, `ws/cast!`, `ws/call!` ([websocket](/websocket/)) |
 ;; | `[shadow.grove.edn :as edn]`, `[shadow.grove.transit :as transit]` | `init!`, readers and writers for http-fx and websocket ([http-fx](/http-fx/)) |
 ;; | `[shadow.grove.keyboard :as keyboard]` | `::keyboard/listen`, key events ([keyboard](/keyboard/)) |
+;; | `[shadow.grove.ui :as ui]`, `[shadow.grove.ui.primitives.*]` | headless accessible UI primitives ([ui-sdk](/ui-sdk/)) |
 ;; | `[shadow.grove.ui.vlist3 :as vlist3]` | virtual lists ([vlist](/vlist/)) |
 ;; | `[shadow.grove.ui.lazy :as lazy]` | lazy-loaded components ([lazy-loading](/lazy-loading/)) |
 ;; | `[shadow.grove.ui.edn :as ui-edn]` | `render-edn` ([edn-view](/edn-view/)), clashes with `shadow.grove.edn` |

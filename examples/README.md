@@ -23,6 +23,7 @@ end, bootstrap, and a "where does this belong" list pointing to the other exampl
 | routing | `routing`, `hash_routing`, `auth_gate` |
 | server data | `http_fx`, `http_pull`, `websocket` |
 | large lists | `vlist`, `vlist_remote` |
+| headless ui primitives | `ui_sdk`, `ui_controls`, `ui_disclosure`, `ui_overlays`, `ui_select` |
 | custom managed nodes | `widget_node`, `child_host`, `async_node`, `custom_attributes`, `slot_provider`, `signals` |
 
 ## How a file becomes a page

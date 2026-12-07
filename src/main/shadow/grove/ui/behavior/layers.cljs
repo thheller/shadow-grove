@@ -1,0 +1,644 @@
+(ns shadow.grove.ui.behavior.layers
+  "Composable overlay infrastructure (see doc/ui-sdk.md).
+   Ported from `@ui-sdk/core` `foundation/{popups/{layers,inert,scroll-lock,position},motion/presence,disclosure/panel}`:
+   - Global overlay layer stack (Escape routing to topmost layer, outside press with touch slop & drag-select safety, persistent layers for Toasts)
+   - Ref-counted modal `inert-outside!` (sparing aria-live & persistent layers) & scrollbar-safe `lock-scroll!`
+   - Live anchor `position!` using pure math/compute-placement + ResizeObserver + scroll listeners
+   - WAAPI `animate-in!` / `animate-out!` / `animate-out-together!` + collapsible `bind-panel!`."
+  (:require
+    [shadow.grove.ui.dom :as dom]
+    [shadow.grove.ui.math :as math]))
+
+;; ============================================================================
+;; 1. Document Overlay Layer Stack
+;; ============================================================================
+
+(defonce layer-realm
+  (atom {:stack []
+         :persistent #{}
+         :next-order 0
+         :listening-count 0
+         :stop-listeners nil}))
+
+(defn active-layers []
+  (filterv (fn [layer]
+             (let [f (:active? layer)]
+               (boolean (and f (f)))))
+    (:stack @layer-realm)))
+
+(defn in-persistent-layer? [^js target]
+  (boolean
+    (some (fn [^js el] (dom/composed-contains? el target))
+      (:persistent @layer-realm))))
+
+(defn inside-layer-tree? [layer ^js target ^js event]
+  (let [contains-fn (:contains? layer)]
+    (or (boolean (and contains-fn (contains-fn target event)))
+        (boolean
+          (some (fn [other]
+                  (and (identical? (:parent other) layer)
+                       (inside-layer-tree? other target event)))
+            (active-layers))))))
+
+(defn find-layer
+  "Finds the topmost active layer containing `target`."
+  [^js target]
+  (when target
+    (some (fn [layer]
+            (let [contains-fn (:contains? layer)]
+              (when (and contains-fn (contains-fn target nil))
+                layer)))
+      (rseq (active-layers)))))
+
+(defn pressed-scrollbar? [^js event ^js target]
+  (boolean
+    (and target
+         (= 1 (.-nodeType target))
+         (let [w (.-clientWidth target)
+               h (.-clientHeight target)]
+           (or (and (pos? w) (> (.-offsetWidth target) w)
+                    (>= (.-clientX event) (+ (.-left (.getBoundingClientRect target)) w)))
+               (and (pos? h) (> (.-offsetHeight target) h)
+                    (>= (.-clientY event) (+ (.-top (.getBoundingClientRect target)) h))))))))
+
+(defn plan-outside-dismiss [^js event ^js target]
+  (if (in-persistent-layer? target)
+    {:dismissed [] :consume? false}
+    (loop [layers (rseq (:stack @layer-realm))
+           dismissed []
+           consume? false]
+      (if-let [layer (first layers)]
+        (let [act-fn (:active? layer)
+              is-active? (and act-fn (act-fn))]
+          (if is-active?
+            (if (inside-layer-tree? layer target event)
+              {:dismissed dismissed :consume? consume?}
+              (let [consume' (or consume? (boolean (:modal? layer)))
+                    dismissed' (conj dismissed layer)]
+                (if (:shield? layer)
+                  {:dismissed dismissed' :consume? consume'}
+                  (recur (next layers) dismissed' consume'))))
+            (recur (next layers) dismissed consume?)))
+        {:dismissed dismissed :consume? consume?}))))
+
+(defn install-global-listeners! []
+  (let [swallow-click (volatile! false)
+        touch-down (volatile! nil)
+        pending-click (volatile! nil)
+        dismiss-all! (fn [layers ^js e]
+                       (doseq [layer layers]
+                         (when-let [f (:on-outside-press layer)]
+                           (f e))))
+        off-pd (dom/on js/window "pointerdown"
+                 (fn [^js e]
+                   (vreset! swallow-click false)
+                   (let [path (when (fn? (.-composedPath e)) (.composedPath e))
+                         target (or (when (and path (pos? (.-length path))) (aget path 0))
+                                    (.-target e))]
+                     (if (= "touch" (.-pointerType e))
+                       (vreset! touch-down {:x (.-clientX e) :y (.-clientY e) :target target})
+                       (do
+                         (vreset! touch-down nil)
+                         (vreset! pending-click nil)
+                         (when-not (pressed-scrollbar? e target)
+                           (let [{:keys [dismissed consume?]} (plan-outside-dismiss e target)
+                                 top-d (first dismissed)]
+                             (cond
+                               (and top-d (= :click (:outside-press top-d)))
+                               (when (zero? (.-button e))
+                                 (vreset! pending-click {:layer top-d :target target})
+                                 (when consume?
+                                   (.preventDefault e)
+                                   (vreset! swallow-click true)))
+
+                               :else
+                               (do
+                                 (when consume?
+                                   (.preventDefault e)
+                                   (vreset! swallow-click true))
+                                 (dismiss-all! dismissed e)))))))))
+                 #js {:capture true})
+        off-pu (dom/on js/window "pointerup"
+                 (fn [^js e]
+                   (when-let [{:keys [layer target]} @pending-click]
+                     (vreset! pending-click nil)
+                     (let [act-fn (:active? layer)
+                           path (when (fn? (.-composedPath e)) (.composedPath e))
+                           up-target (or (when (and path (pos? (.-length path))) (aget path 0))
+                                         (.-target e))]
+                       (when (and act-fn (act-fn)
+                                  (not (inside-layer-tree? layer up-target e)))
+                         (let [{:keys [dismissed]} (plan-outside-dismiss e target)]
+                           (dismiss-all! dismissed e))))))
+                 #js {:capture true})
+        off-click (dom/on js/window "click"
+                    (fn [^js e]
+                      (cond
+                        (and @swallow-click (pos? (.-detail e)))
+                        (do
+                          (vreset! swallow-click false)
+                          (.preventDefault e)
+                          (.stopPropagation e))
+
+                        :else
+                        (do
+                          (vreset! swallow-click false)
+                          (when-let [{:keys [x y target]} @touch-down]
+                            (vreset! touch-down nil)
+                            (when (<= (js/Math.hypot (- (.-clientX e) x) (- (.-clientY e) y)) 10)
+                              (let [{:keys [dismissed consume?]} (plan-outside-dismiss e target)]
+                                (dismiss-all! dismissed e)
+                                (when consume?
+                                  (.preventDefault e)
+                                  (.stopPropagation e))))))))
+                    #js {:capture true})
+        off-key (dom/on js/document "keydown"
+                  (fn [^js e]
+                    (when (and (= "Escape" (.-key e))
+                               (not (.-defaultPrevented e))
+                               (not (dom/is-composing? e)))
+                      (when-let [top (peek (active-layers))]
+                        (when-let [on-esc (:on-escape top)]
+                          (on-esc e)))))
+                  nil)
+        off-blur (dom/on js/window "blur"
+                   (fn [^js e]
+                     (doseq [layer (rseq (active-layers))]
+                       (when-let [f (:on-blur layer)]
+                         (f e))))
+                   nil)]
+    (fn []
+      (when off-pd (off-pd))
+      (when off-pu (off-pu))
+      (when off-click (off-click))
+      (when off-key (off-key))
+      (when off-blur (off-blur)))))
+
+(defn push-layer!
+  "Pushes an overlay layer descriptor onto the global stack and returns a pop cleanup fn."
+  [layer]
+  (let [order (:next-order (swap! layer-realm update :next-order inc))
+        entry (assoc layer :order order)
+        popped? (volatile! false)]
+    (swap! layer-realm
+      (fn [r]
+        (let [r1 (-> r
+                     (update :stack conj entry)
+                     (update :listening-count inc))]
+          (if (nil? (:stop-listeners r1))
+            (assoc r1 :stop-listeners (install-global-listeners!))
+            r1))))
+    (fn []
+      (when-not @popped?
+        (vreset! popped? true)
+        (let [stop-fn (volatile! nil)]
+          (swap! layer-realm
+            (fn [r]
+              (let [cnt (max 0 (dec (:listening-count r)))
+                    r1 (-> r
+                           (update :stack (fn [s] (filterv #(not (identical? % entry)) s)))
+                           (assoc :listening-count cnt))]
+                (if (zero? cnt)
+                  (do (vreset! stop-fn (:stop-listeners r1))
+                      (assoc r1 :stop-listeners nil))
+                  r1))))
+          (when-let [f @stop-fn] (f)))))))
+
+(defn raise-persistent-layers!
+  "Re-shows connected persistent top-layer elements (e.g. Toasts) so they always render above new popovers."
+  []
+  (doseq [^js el (:persistent @layer-realm)]
+    (when (and el (.-isConnected el) (dom/supports-top-layer?))
+      (let [focused (dom/active-element)]
+        (try
+          (when (.matches el ":popover-open")
+            (.hidePopover el))
+          (.showPopover el)
+          (catch :default _))
+        (when (and focused (not (identical? focused (dom/active-element))))
+          (dom/restore-focus! focused))))))
+
+(defn bind-persistent-layer!
+  "Promotes and registers a top-layer persistent overlay (like a Toast host) that stays interactive
+   above modal dialogs and is exempt from outside-press dismissal and background inerting."
+  [^js el]
+  (when el
+    (when (dom/supports-top-layer?)
+      (.setAttribute el "popover" "manual")
+      (when (.-isConnected el)
+        (try
+          (when-not (.matches el ":popover-open")
+            (.showPopover el))
+          (catch :default _))))
+    (swap! layer-realm update :persistent conj el)
+    (fn []
+      (swap! layer-realm update :persistent disj el)
+      (when (and (dom/supports-top-layer?) (.-isConnected el))
+        (try
+          (when (.matches el ":popover-open")
+            (.hidePopover el))
+          (catch :default _))))))
+
+;; ============================================================================
+;; 2. Ref-Counted Modal Inert & Scroll Lock
+;; ============================================================================
+
+(defonce inert-counts (js/WeakMap.))
+
+(defn live-region? [^js el]
+  (let [al (.getAttribute el "aria-live")
+        role (.getAttribute el "role")]
+    (or (contains? #{"polite" "assertive"} al)
+        (contains? #{"alert" "status" "log"} role))))
+
+(defn inert-outside!
+  "Marks siblings outside `keep-els` (and persistent layers / live regions) as `inert`,
+   using ref-counting so nested modals release cleanly."
+  [keep-els]
+  (let [doc js/document
+        body (.-body doc)
+        kept (into (vec (remove nil? keep-els))
+               (filter (fn [^js el] (and el (.-isConnected el))) (:persistent @layer-realm)))
+        ancestors (loop [els kept
+                         acc #{}]
+                    (if-let [^js e (first els)]
+                      (let [chain (loop [^js n e s acc]
+                                    (if (or (nil? n) (identical? n body))
+                                      s
+                                      (recur (.-parentElement n) (conj s n))))]
+                        (recur (next els) chain))
+                      acc))
+        marked (volatile! [])]
+    (when body
+      (loop [^js child (.-firstElementChild body)]
+        (when child
+          (when (and (not (contains? ancestors child))
+                     (not (live-region? child))
+                     (not (some #(dom/composed-contains? child %) kept)))
+            (let [cur (or (.get inert-counts child) 0)]
+              (when (and (zero? cur) (not (.-inert child)))
+                (set! (.-inert child) true)
+                (.set inert-counts child 1)
+                (vswap! marked conj child))
+              (when (pos? cur)
+                (.set inert-counts child (inc cur))
+                (vswap! marked conj child))))
+          (recur (.-nextElementSibling child)))))
+    (fn []
+      (doseq [^js child @marked]
+        (let [cur (or (.get inert-counts child) 0)]
+          (if (<= cur 1)
+            (do (.delete inert-counts child)
+                (set! (.-inert child) false))
+            (.set inert-counts child (dec cur))))))))
+
+(defonce scroll-lock-state (atom {:count 0 :prev-overflow nil :prev-padding-right nil}))
+
+(defn lock-scroll!
+  "Ref-counted body scroll lock compensating for scrollbar width when needed."
+  []
+  (let [body (.-body js/document)
+        doc-el (.-documentElement js/document)]
+    (when body
+      (swap! scroll-lock-state
+        (fn [{:keys [count] :as st}]
+          (if (zero? count)
+            (let [prev-ov (.. body -style -overflow)
+                  prev-pr (.. body -style -paddingRight)
+                  gutter (.. (js/getComputedStyle doc-el) (getPropertyValue "scrollbar-gutter"))
+                  sb-w (- (.-innerWidth js/window) (.-clientWidth doc-el))]
+              (set! (.. body -style -overflow) "hidden")
+              (when (and (pos? sb-w) (not (re-find #"stable" (or gutter ""))))
+                (set! (.. body -style -paddingRight) (str sb-w "px")))
+              {:count 1 :prev-overflow prev-ov :prev-padding-right prev-pr})
+            (update st :count inc))))
+      (fn []
+        (swap! scroll-lock-state
+          (fn [{:keys [count prev-overflow prev-padding-right] :as st}]
+            (let [next-c (max 0 (dec count))]
+              (when (zero? next-c)
+                (set! (.. body -style -overflow) (or prev-overflow ""))
+                (set! (.. body -style -paddingRight) (or prev-padding-right "")))
+              (assoc st :count next-c))))))))
+
+;; ============================================================================
+;; 3. Live Anchor Positioning
+;; ============================================================================
+
+(defn visible-viewport []
+  (let [^js vv (.-visualViewport js/window)
+        ^js doc-el (.-documentElement js/document)]
+    {:x (if vv (.-offsetLeft vv) 0)
+     :y (if vv (.-offsetTop vv) 0)
+     :width (if vv (.-width vv) (.-clientWidth doc-el))
+     :height (if vv (.-height vv) (.-clientHeight doc-el))}))
+
+(defn virtual-anchor-rect
+  "Extracts a rect map `{:x :y :width :height}` from a virtual anchor (CLJS map or JS rect/point object).
+   Returns nil for DOM Elements and nil."
+  [anchor]
+  (cond
+    (nil? anchor) nil
+
+    (map? anchor)
+    {:x (double (or (:x anchor) (:left anchor) 0))
+     :y (double (or (:y anchor) (:top anchor) 0))
+     :width (double (or (:width anchor) 0))
+     :height (double (or (:height anchor) 0))}
+
+    (and (exists? js/Element) (instance? js/Element anchor))
+    nil
+
+    (some? (.-nodeType ^js anchor))
+    nil
+
+    (fn? (.-getBoundingClientRect ^js anchor))
+    (let [^js r (.getBoundingClientRect ^js anchor)]
+      {:x (double (.-left r))
+       :y (double (.-top r))
+       :width (double (.-width r))
+       :height (double (.-height r))})
+
+    (and (number? (.-x ^js anchor)) (number? (.-y ^js anchor)))
+    {:x (double (.-x ^js anchor))
+     :y (double (.-y ^js anchor))
+     :width (double (or (.-width ^js anchor) 0))
+     :height (double (or (.-height ^js anchor) 0))}
+
+    :else nil))
+
+(defn dom-element?
+  "Returns true when `x` is a DOM Element (and not a virtual anchor map/object)."
+  [x]
+  (boolean
+    (and (some? x)
+         (not (map? x))
+         (if (exists? js/Element)
+           (instance? js/Element x)
+           (= 1 (.-nodeType ^js x))))))
+
+(defn dom-anchor-hidden?
+  "Returns true when a DOM Element anchor is detached or hidden (display:none, visibility:hidden, [hidden], [inert])."
+  [^js anchor]
+  (or (not (.-isConnected anchor))
+      (not (dom/el-visible? anchor))))
+
+(defn sync-arrow!
+  "Mirrors computed placement `data-side`, `data-align`, and `--arrow-offset` onto an arrow element."
+  [^js arrow-el side align arrow-offset]
+  (when (and arrow-el (.-isConnected arrow-el))
+    (.setAttribute arrow-el "data-side" (name side))
+    (.setAttribute arrow-el "data-align" (name align))
+    (.. arrow-el -style (setProperty "--arrow-offset" (str (js/Math.round arrow-offset) "px")))))
+
+(defn position!
+  "Keeps floating element `el` positioned relative to `anchor-fn` with flip/clamp collision
+   detection. Supports both DOM Element anchors and virtual rect maps `{:x :y :width :height}`.
+   Writes fixed left/top, data-side, data-align, and CSS variables
+   (--available-width, --available-height, --anchor-width, --anchor-height, --transform-origin, --arrow-offset).
+   If `:arrow-el` or `:arrow-fn` is supplied in opts, mirrors `data-side`, `data-align`, and `--arrow-offset` onto it.
+   If a DOM anchor becomes hidden or detached, invokes optional `:on-anchor-hidden` instead of positioning at (0, 0).
+   Returns a stop cleanup fn."
+  [anchor-fn ^js el opts-fn]
+  (let [stopped? (volatile! false)
+        raf-id (volatile! 0)
+        saw-dom-anchor? (volatile! false)
+        hidden-notified? (volatile! false)
+        observed-anchor (volatile! nil)
+        ro-box (volatile! nil)
+        read-opts (fn [] (if (fn? opts-fn) (opts-fn) (or opts-fn {})))
+        observe-anchor! (fn [anchor]
+                          (when-let [^js ro @ro-box]
+                            (let [prev @observed-anchor]
+                              (when-not (identical? prev anchor)
+                                (when prev
+                                  (try (.unobserve ro prev) (catch :default _)))
+                                (if (dom-element? anchor)
+                                  (do
+                                    (.observe ro anchor)
+                                    (vreset! observed-anchor anchor))
+                                  (vreset! observed-anchor nil))))))
+        notify-hidden! (fn [opts]
+                         (when-not @hidden-notified?
+                           (vreset! hidden-notified? true)
+                           (let [cb (:on-anchor-hidden opts)]
+                             (when (fn? cb)
+                               (cb)))))
+        apply-rect! (fn [anchor-rect opts]
+                      (vreset! hidden-notified? false)
+                      (let [size {:width (.-offsetWidth el)
+                                  :height (.-offsetHeight el)}
+                            vp (visible-viewport)
+                            placement-opts (assoc opts :rtl? (dom/is-rtl? el))
+                            {:keys [x y side align available transform-origin arrow-offset]}
+                            (math/compute-placement anchor-rect size vp placement-opts)
+                            [ox oy] transform-origin
+                            dpr (or (.-devicePixelRatio js/window) 1)
+                            snap (fn [n] (/ (js/Math.round (* n dpr)) dpr))
+                            arrow-fn (:arrow-fn opts)
+                            arrow-el (or (when (fn? arrow-fn) (arrow-fn))
+                                         (:arrow-el opts))]
+                        (set! (.. el -style -position) "fixed")
+                        (set! (.. el -style -margin) "0")
+                        (set! (.. el -style -left) (str (snap x) "px"))
+                        (set! (.. el -style -top) (str (snap y) "px"))
+                        (.setAttribute el "data-side" (name side))
+                        (.setAttribute el "data-align" (name align))
+                        (.. el -style (setProperty "--available-width" (str (js/Math.floor (:width available)) "px")))
+                        (.. el -style (setProperty "--available-height" (str (js/Math.floor (:height available)) "px")))
+                        (.. el -style (setProperty "--anchor-width" (str (.toFixed (:width anchor-rect) 2) "px")))
+                        (.. el -style (setProperty "--anchor-height" (str (.toFixed (:height anchor-rect) 2) "px")))
+                        (.. el -style (setProperty "--transform-origin" (str (js/Math.round ox) "px " (js/Math.round oy) "px")))
+                        (.. el -style (setProperty "--arrow-offset" (str (js/Math.round arrow-offset) "px")))
+                        (when arrow-el
+                          (sync-arrow! arrow-el side align arrow-offset))))
+        update! (fn []
+                  (when (and (not @stopped?) el (.-isConnected el))
+                    (let [opts (read-opts)
+                          anchor (anchor-fn)]
+                      (cond
+                        (nil? anchor)
+                        (do
+                          (observe-anchor! nil)
+                          (when @saw-dom-anchor?
+                            (notify-hidden! opts)))
+
+                        (dom-element? anchor)
+                        (do
+                          (vreset! saw-dom-anchor? true)
+                          (observe-anchor! anchor)
+                          (if (dom-anchor-hidden? anchor)
+                            (notify-hidden! opts)
+                            (let [^js ar (.getBoundingClientRect ^js anchor)]
+                              (apply-rect! {:x (.-left ar)
+                                            :y (.-top ar)
+                                            :width (.-width ar)
+                                            :height (.-height ar)}
+                                opts))))
+
+                        :else
+                        (do
+                          (observe-anchor! nil)
+                          (when-let [vrect (virtual-anchor-rect anchor)]
+                            (apply-rect! vrect opts)))))))
+        pending-mt? (volatile! false)
+        schedule! (fn []
+                    (when (and (not @stopped?) (zero? @raf-id) (not @pending-mt?))
+                      (if (.-hidden js/document)
+                        (do
+                          (vreset! pending-mt? true)
+                          (js/queueMicrotask
+                            (fn []
+                              (vreset! pending-mt? false)
+                              (update!))))
+                        (vreset! raf-id
+                          (js/requestAnimationFrame
+                            (fn []
+                              (vreset! raf-id 0)
+                              (update!)))))))
+        ^js ro (when (exists? js/ResizeObserver)
+                 (js/ResizeObserver. (fn [_] (schedule!))))
+        off-scroll (dom/on js/window "scroll" (fn [_] (schedule!)) #js {:capture true :passive true})
+        off-resize (dom/on js/window "resize" (fn [_] (schedule!)) #js {:passive true})
+        off-vv (when-let [^js vv (.-visualViewport js/window)]
+                 (dom/on vv "resize" (fn [_] (schedule!)) #js {:passive true}))]
+    (when ro
+      (vreset! ro-box ro)
+      (.observe ro el))
+    (update!)
+    (schedule!)
+    (fn []
+      (vreset! stopped? true)
+      (when-not (zero? @raf-id)
+        (js/cancelAnimationFrame @raf-id))
+      (when ro (.disconnect ro))
+      (vreset! observed-anchor nil)
+      (when off-scroll (off-scroll))
+      (when off-resize (off-resize))
+      (when off-vv (off-vv)))))
+
+;; ============================================================================
+;; 4. Presence Transitions & Collapsible Panel Motion
+;; ============================================================================
+
+(defn when-animations-finished! [^js el done-fn]
+  (let [finished? (volatile! false)
+        timer (volatile! nil)
+        finish! (fn []
+                  (when-not @finished?
+                    (vreset! finished? true)
+                    (when-let [t @timer] (js/clearTimeout t))
+                    (done-fn)))
+        anims (if (and el (fn? (.-getAnimations el)))
+                (array-seq (.getAnimations el #js {:subtree true}))
+                [])]
+    (if (empty? anims)
+      (do (finish!) (fn []))
+      (do
+        (vreset! timer (js/setTimeout finish! 600))
+        (-> (js/Promise.allSettled (clj->js (mapv #(.-finished ^js %) anims)))
+            (.then (fn [_] (finish!))))
+        (fn []
+          (vreset! finished? true)
+          (when-let [t @timer] (js/clearTimeout t)))))))
+
+(defn animate-in!
+  "Sets `data-starting-style` for one animation frame so CSS transitions animate cleanly from entry styles."
+  [^js el]
+  (if-not el
+    (fn [])
+    (let [timer (volatile! nil)
+          _ (.setAttribute el "data-starting-style" "")
+          raf (js/requestAnimationFrame
+                (fn []
+                  (vreset! timer
+                    (js/setTimeout
+                      (fn []
+                        (.removeAttribute el "data-starting-style"))
+                      0))))]
+      (fn []
+        (js/cancelAnimationFrame raf)
+        (when-let [t @timer] (js/clearTimeout t))
+        (.removeAttribute el "data-starting-style")))))
+
+(defn animate-out!
+  "Sets `data-ending-style` and `inert`, waits for CSS transitions/animations to finish, then calls `on-done`."
+  [^js el on-done]
+  (if-not el
+    (do (on-done) (fn []))
+    (let [was-inert? (.-inert el)
+          _ (.removeAttribute el "data-starting-style")
+          _ (.setAttribute el "data-ending-style" "")
+          _ (when-not was-inert? (set! (.-inert el) true))
+          cleanup-attrs! (fn []
+                           (.removeAttribute el "data-ending-style")
+                           (when-not was-inert?
+                             (set! (.-inert el) false)))
+          stop-wait (when-animations-finished! el
+                      (fn []
+                        (on-done)
+                        (js/requestAnimationFrame cleanup-attrs!)))]
+      (fn []
+        (stop-wait)
+        (cleanup-attrs!)))))
+
+(defn animate-out-together!
+  "Runs `animate-out!` across multiple elements (e.g. content + backdrop), calling `on-done` once all finish."
+  [els on-done]
+  (let [valid (filterv some? els)]
+    (if (empty? valid)
+      (do (on-done) (fn []))
+      (let [remaining (volatile! (count valid))
+            stops (mapv (fn [el]
+                          (animate-out! el
+                            (fn []
+                              (when (zero? (vswap! remaining dec))
+                                (on-done)))))
+                    valid)]
+        (fn []
+          (doseq [s stops] (s)))))))
+
+(defn bind-panel!
+  "Measures and animates a collapsible panel using `--panel-height` and `--panel-width`
+   CSS custom properties plus `data-starting-style` / `data-ending-style`.
+   Pass `:animate-initial? false` (or 0-arg predicate fn) to skip entry animation on initial mount."
+  [^js el {:keys [open? exiting? subscribe-fn on-exited animate-initial?]}]
+  (let [stop-anim (volatile! nil)
+        last-open (volatile! (boolean (open?)))
+        should-animate-initial? (cond
+                                  (nil? animate-initial?) true
+                                  (fn? animate-initial?) (boolean (animate-initial?))
+                                  :else (boolean animate-initial?))
+        measure! (fn []
+                   (let [prev-h (.. el -style -height)
+                         prev-w (.. el -style -width)]
+                     (set! (.. el -style -height) "auto")
+                     (set! (.. el -style -width) "auto")
+                     (let [h (.-scrollHeight el)
+                           w (.-scrollWidth el)]
+                       (set! (.. el -style -height) prev-h)
+                       (set! (.. el -style -width) prev-w)
+                       (.. el -style (setProperty "--panel-height" (str h "px")))
+                       (.. el -style (setProperty "--panel-width" (str w "px"))))))
+        sync! (fn []
+                (let [cur-open (boolean (open?))]
+                  (when (not= cur-open @last-open)
+                    (vreset! last-open cur-open)
+                    (when-let [s @stop-anim] (s) (vreset! stop-anim nil))
+                    (measure!)
+                    (if cur-open
+                      (vreset! stop-anim (animate-in! el))
+                      (when (exiting?)
+                        (vreset! stop-anim
+                          (animate-out! el
+                            (fn []
+                              (vreset! stop-anim nil)
+                              (when on-exited (on-exited))))))))))]
+    (when @last-open
+      (measure!)
+      (when should-animate-initial?
+        (vreset! stop-anim (animate-in! el))))
+    (let [unsub (subscribe-fn sync!)]
+      (fn []
+        (when unsub (unsub))
+        (when-let [s @stop-anim] (s))))))
