@@ -317,3 +317,62 @@
     (is (= #{999} (:keys-new commit)))
     (is (= #{} (:keys-updated commit)))
     (is (= #{} (:keys-removed commit)))))
+
+(defn tx-before-tables []
+  {:post (kv/init :post {:primary-key :id :joins {:author :user :comments :comment}}
+           {99 {:id 99 :title "stale"}
+            1 {:id 1 :title "old"}})
+   :user (kv/init :user {:primary-key :id} {7 {:id 7 :name "old" :admin true}})
+   :comment (kv/init :comment {:primary-key :id} {})
+   :db (kv/init :db {} {:keep true})})
+
+(deftest tx-merge-seq-after-plain-map-replace
+  (let [before (tx-before-tables)
+        env (assoc (tx-env) ::kv/before before)
+        after (-> env
+                  (assoc :post {} :user {})
+                  (kv/merge-seq :post
+                    [{:id 1 :title "one" :author {:id 7 :name "seven"} :comments [{:id 10 :text "x"}]}
+                     {:id 2 :title "two" :author {:id 8 :name "eight"}}]
+                    [:db :posts]))]
+
+    (is (= [1 2] (get-in after [:db :posts])))
+    (is (= {1 {:id 1 :title "one" :author 7 :comments [10]}
+            2 {:id 2 :title "two" :author 8}}
+           (:post after)))
+    (is (= :post (-> after :post meta ::kv/config :kv-table)))
+    (is (= {7 {:id 7 :name "seven"} 8 {:id 8 :name "eight"}} (:user after)))
+    (is (= {10 {:id 10 :text "x"}} (:comment after)))))
+
+(deftest tx-helpers-after-dissoc-nil-and-plain-map
+  (let [before (tx-before-tables)
+        env (assoc (tx-env) ::kv/before before)
+        after (-> env
+                  (dissoc :post)
+                  (kv/merge-seq :post [{:id 3 :title "three" :author 7}] [:db :posts])
+                  (assoc :comment nil)
+                  (kv/add :comment {:id 5 :text "hi"})
+                  (assoc :db {})
+                  (kv/set :db :a 1)
+                  (kv/update-val :db :a inc))]
+    (is (= {3 {:id 3 :title "three" :author 7}} (:post after)))
+    (is (= :post (-> after :post meta ::kv/config :kv-table)))
+    (is (= {5 {:id 5 :text "hi"}} (:comment after)))
+    (is (= {:a 2} (:db after)))
+    (is (= :db (-> after :db meta ::kv/config :kv-table))))
+
+  (let [before (tx-before-tables)
+        env (assoc (tx-env) ::kv/before before)
+        after (-> env
+                  (assoc :post {:x {:id :x}})
+                  (kv/remove-all :post))]
+    (is (= {} (:post after)))
+    (is (= :post (-> after :post meta ::kv/config :kv-table))))
+
+  ;; Unknown tables and non-map replacements still throw "can only work with grove-kv"
+  (let [before (tx-before-tables)
+        env (assoc (tx-env) ::kv/before before)]
+    (is (thrown-with-msg? ExceptionInfo #"can only work with grove-kv"
+          (kv/merge-seq env :unknown [{:id 1}])))
+    (is (thrown-with-msg? ExceptionInfo #"can only work with grove-kv"
+          (-> env (assoc :post "bad") (kv/merge-seq :post [{:id 1}]))))))

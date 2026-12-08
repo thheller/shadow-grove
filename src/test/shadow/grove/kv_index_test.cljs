@@ -3,6 +3,7 @@
     ["jsdom" :refer (JSDOM)]
     [cljs.test :as ct :refer (deftest is async)]
     [shadow.grove :as sg :refer (defc <<)]
+    [shadow.grove.kv :as kv]
     [shadow.grove.impl :as impl]))
 
 (defn make-env [rt-id]
@@ -487,3 +488,80 @@
          (fn []
            (sg/unmount-root root)
            (is (= #{} (read-keys ::lookups))))]))))
+
+;; -- sg/kv-init & sg/run-tx! preserve table config when replacing tables with plain maps
+
+(defc ui-kv-replace-view []
+  (bind ids (sg/kv-lookup ::ui :ids))
+  (bind items (sg/kv-lookups ::tbl ids))
+  (bind x (sg/kv-lookup ::ui :x))
+  (render
+    (<< [:span (str x ":" (apply str (interpose "," (map #(:label (get items %)) ids))))])))
+
+(deftest kv-init-and-tx-allow-plain-map-table-replacement
+  (let [{:keys [root rt-ref]} (make-env ::replace-rt)]
+    (sg/add-kv-table rt-ref ::ui {} {:x 0 :ids []})
+    (sg/add-kv-table rt-ref ::tbl
+      {:primary-key :id
+       :validate-fn (fn [_ k _]
+                      (when-not (keyword? k)
+                        (throw (ex-info "keyword key required" {:k k}))))}
+      {:stale {:id :stale :label "Stale"}})
+
+    (sg/kv-init rt-ref
+      (fn [db]
+        (-> db
+            (assoc ::ui {:x 1} ::tbl {})
+            (kv/merge-seq ::tbl
+              [{:id :a :label "Alpha"}
+               {:id :b :label "Beta"}]
+              [::ui :ids]))))
+
+    (is (= ::tbl (-> @rt-ref ::sg/kv ::tbl meta ::kv/config :kv-table)))
+    (is (= ::ui (-> @rt-ref ::sg/kv ::ui meta ::kv/config :kv-table)))
+
+    ;; kv-init validates non-map table values and :validate-fn without mutating state
+    (let [errors (atom [])
+          prev-handler (::sg/event-error-handler @rt-ref)]
+      (swap! rt-ref assoc ::sg/event-error-handler
+        (fn [_ _ _ ex] (swap! errors conj ex) ::caught))
+      (sg/kv-init rt-ref #(assoc % ::tbl "invalid"))
+      (sg/kv-init rt-ref #(assoc % ::tbl {"bad-key" {:id "bad-key"}}))
+      (swap! rt-ref assoc ::sg/event-error-handler prev-handler)
+      (is (= 2 (count @errors)))
+      (is (instance? js/Error (first @errors)))
+      (is (instance? ExceptionInfo (second @errors)))
+      (is (= {:a {:id :a :label "Alpha"} :b {:id :b :label "Beta"}}
+             (::tbl (::sg/kv @rt-ref)))))
+
+    ;; dissoc table in kv-init clears entries while keeping table config
+    (let [{:keys [rt-ref]} (make-env ::dissoc-rt)]
+      (sg/add-kv-table rt-ref ::tbl2 {:primary-key :id} {:k1 {:id :k1 :v 1}})
+      (sg/kv-init rt-ref #(dissoc % ::tbl2))
+      (is (= {} (-> @rt-ref ::sg/kv ::tbl2)))
+      (is (= ::tbl2 (-> @rt-ref ::sg/kv ::tbl2 meta ::kv/config :kv-table))))
+
+    (async done
+      (run-steps done
+        [(fn []
+           (sg/render rt-ref root (<< (ui-kv-replace-view)))
+           (is (= "1:Alpha,Beta" (.-textContent root))))
+
+         ;; run-tx! replacing registered table with {} then merge-seq updates reactively
+         (fn []
+           (tx! rt-ref
+             (fn [tx-env]
+               (-> tx-env
+                   (assoc ::tbl {})
+                   (kv/merge-seq ::tbl
+                     [{:id :b :label "Beta2"}
+                      {:id :c :label "Gamma"}]
+                     [::ui :ids])
+                   (assoc-in [::ui :x] 2)))))
+
+         (fn []
+           (is (= "2:Beta2,Gamma" (.-textContent root)))
+           (is (nil? (get-in @rt-ref [::sg/kv ::tbl :a])))
+           (is (= ::tbl (-> @rt-ref ::sg/kv ::tbl meta ::kv/config :kv-table)))
+           (sg/unmount-root root)
+           (is (= #{} (read-keys ::ui ::tbl))))]))))

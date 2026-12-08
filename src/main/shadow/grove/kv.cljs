@@ -464,9 +464,13 @@
 
 (defn get-kv! [env kv-table]
   (let [kv (get env kv-table)]
-    (when-not (and (map? kv) (::config (meta kv)))
-      (throw (ex-info "can only work with grove-kv" {:kv-table kv-table :not-kv kv})))
-    kv))
+    (if (and (map? kv) (::config (meta kv)))
+      kv
+      (let [orig (some-> (::before env) (get kv-table))
+            config (some-> orig (meta) ::config)]
+        (if (and config (or (nil? kv) (map? kv)))
+          (vary-meta (or kv {}) assoc ::config config)
+          (throw (ex-info "can only work with grove-kv" {:kv-table kv-table :not-kv kv})))))))
 
 ;; utility fns to work with grove kv
 ;; although totally valid to just use assoc and stuff
@@ -508,11 +512,11 @@
     (assoc env kv-table (assoc kv key next-val))))
 
 (defn remove-all [env kv-table]
-  (update env kv-table
-    (fn [kv]
+  (let [kv (get-kv! env kv-table)]
+    (assoc env kv-table
       (if (instance? TransactedData kv)
         (.dissoc-all ^TransactedData kv)
-        ;; not in a tx, e.g. sg/kv-init
+        ;; not in a tx, e.g. standalone table map or replaced plain map
         (reduce dissoc kv (keys kv))))))
 
 (defn- normalize* [imports-ref env kv-table item]
@@ -598,7 +602,7 @@
           (if (and (some? cur-kv) (keyword-identical? kv-table cur-table))
             (recur env (inc i) cur-table (assoc cur-kv pkey (merge-item (get cur-kv pkey) item)))
             (let [env (if (nil? cur-kv) env (assoc env cur-table cur-kv))
-                  kv (get env kv-table)]
+                  kv (get-kv! env kv-table)]
               (recur env (inc i) kv-table (assoc kv pkey (merge-item (get kv pkey) item))))))))))
 
 (defn merge-seq

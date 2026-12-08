@@ -316,7 +316,7 @@
           before
           (fn [^not-native tx-env kv-table kv]
             (-assoc tx-env kv-table (kv/transacted kv)))
-          tx-env)]
+          (-assoc tx-env ::kv/before before))]
 
     (update tx-before ::sg/tx-after conj
       (fn kv-interceptor-after [^not-native tx-env]
@@ -375,8 +375,7 @@
             (fn [^not-native tx-env kv-table _]
               ;; just to avoid anyone touching this again
               (-dissoc tx-env kv-table))
-            (-assoc tx-env ::sg/tx-info tx-info)
-            ))))))
+            (-dissoc (-assoc tx-env ::sg/tx-info tx-info) ::kv/before)))))))
 
 (defn process-event
   [rt-ref

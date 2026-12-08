@@ -544,7 +544,7 @@
 (defn kv-init
   [rt-ref init-fn]
   (check-unmounted! rt-ref)
-  (swap! rt-ref update ::kv init-fn)
+  (run-tx! rt-ref (fn [tx-env _ _] (init-fn tx-env)))
   rt-ref)
 
 (defn valid-interceptor? [x]
