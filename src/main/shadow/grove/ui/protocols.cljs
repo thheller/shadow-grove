@@ -42,6 +42,47 @@
   (-roving-keydown [this event el])
   (-roving-bind [this el part]))
 
+(defprotocol IRovingScope
+  "Shared roving-tabindex scope implemented by Toolbar and Toggle Group controllers
+   so nested Toggle / Toggle Group primitives share their host's single tab stop."
+  (-scope-register! [this el item])
+  (-scope-claim! [this item])
+  (-scope-queue-check! [this])
+  (-scope-keydown [this event el])
+  (-scope-stop [this])
+  (-scope-subscribe [this listener])
+  (-scope-orientation [this])
+  (-scope-disabled? [this]))
+
+(defprotocol IViewport
+  "Implemented by pan/zoom viewport controllers (`behavior/viewport`)."
+  (-viewport-get [this])
+  (-viewport-set! [this next-vp details])
+  (-viewport-pan-by! [this dx dy details])
+  (-viewport-zoom-to! [this zoom at details])
+  (-viewport-zoom-by! [this factor at details])
+  (-viewport-fit! [this rect fit-opts details])
+  (-viewport-reveal! [this rect reveal-opts details])
+  (-viewport-to-canvas [this client-x client-y])
+  (-viewport-to-screen [this point])
+  (-viewport-visible [this])
+  (-viewport-style [this state]))
+
+(defprotocol IArea
+  "Implemented by 2D direct-manipulation area controllers (`behavior/area`)."
+  (-area-set! [this next-val details])
+  (-area-fractions [this state])
+  (-area-thumb-style [this state])
+  (-area-thumb-attrs [this state])
+  (-area-pointerdown! [this event el])
+  (-area-keydown! [this event]))
+
+(defprotocol IAsyncAction
+  "Implemented by async action controllers (e.g. `primitives/button`) supporting pending/wait-until."
+  (-action-pending? [this])
+  (-action-wait-until! [this promise])
+  (-action-set-pending! [this pending?]))
+
 (defprotocol IListbox
   "Implemented by listbox controllers (`behavior/listbox`)."
   (-option-id [this item-key])

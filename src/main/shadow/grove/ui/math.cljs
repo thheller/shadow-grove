@@ -54,6 +54,33 @@
         (:key (first enabled))
         (:key (first focusable)))))
 
+(defn field-keeps-key?
+  "True when a text/number input inside a toolbar should keep `key-str` for caret
+   or stepping movement instead of letting toolbar roving focus move away.
+   `field`: {:start int|nil :end int|nil :length int :rtl? bool :uses-up-down? bool}."
+  [key-str {:keys [start end length rtl? uses-up-down?]}]
+  (cond
+    (or (= key-str "Home") (= key-str "End"))
+    true
+
+    (or (= key-str "ArrowUp") (= key-str "ArrowDown"))
+    (boolean uses-up-down?)
+
+    (and (not= key-str "ArrowLeft") (not= key-str "ArrowRight"))
+    false
+
+    (or (nil? start) (nil? end))
+    false
+
+    (not= start end)
+    true
+
+    :else
+    (let [backward? (= key-str (if rtl? "ArrowRight" "ArrowLeft"))]
+      (if backward?
+        (> start 0)
+        (< end (or length 0))))))
+
 ;; ============================================================================
 ;; 2. Numbers, Stepping & Slider Geometry
 ;; ============================================================================
@@ -401,3 +428,164 @@
      :available avail
      :transform-origin [ox oy]
      :arrow-offset arrow-off}))
+
+;; ============================================================================
+;; 6. Canvas & Bounded Viewport Math
+;; ============================================================================
+
+(defn viewport-sides
+  "Normalizes viewport padding (a number or {:top :right :bottom :left} map)."
+  [padding]
+  (if (number? padding)
+    (let [p (double padding)]
+      {:top p :right p :bottom p :left p})
+    {:top (double (or (:top padding) 0))
+     :right (double (or (:right padding) 0))
+     :bottom (double (or (:bottom padding) 0))
+     :left (double (or (:left padding) 0))}))
+
+(defn viewport-to-canvas
+  "Converts client coordinates (`client-x`, `client-y`) to canvas units given
+   viewport `{:x :y :zoom}` and surface box `{:left :top :width :height}`."
+  [{:keys [x y zoom]} {:keys [left top]} client-x client-y]
+  (let [z (double (or zoom 1.0))]
+    {:x (/ (- (double client-x) (double (or left 0)) (double (or x 0))) z)
+     :y (/ (- (double client-y) (double (or top 0)) (double (or y 0))) z)}))
+
+(defn viewport-to-screen
+  "Converts a canvas `{:x :y}` point to client coordinates given viewport and surface box."
+  [{:keys [x y zoom]} {:keys [left top]} pt]
+  (let [z (double (or zoom 1.0))]
+    {:x (+ (* (double (:x pt)) z) (double (or x 0)) (double (or left 0)))
+     :y (+ (* (double (:y pt)) z) (double (or y 0)) (double (or top 0)))}))
+
+(defn viewport-visible
+  "Returns the currently visible canvas rectangle `{:left :top :right :bottom}`."
+  [{:keys [x y zoom]} {:keys [width height]}]
+  (let [vx (double (or x 0))
+        vy (double (or y 0))
+        z (double (or zoom 1.0))
+        w (double (or width 0))
+        h (double (or height 0))]
+    {:left (/ (- vx) z)
+     :top (/ (- vy) z)
+     :right (/ (- w vx) z)
+     :bottom (/ (- h vy) z)}))
+
+(defn viewport-zoom-to
+  "Computes the next `{:x :y :zoom}` when zooming to `target-zoom` around client point `at`
+   (defaults to surface center), clamping zoom to `[min-zoom, max-zoom]`."
+  [{:keys [x y zoom]} {:keys [left top width height]} target-zoom at min-zoom max-zoom]
+  (let [vx (double (or x 0))
+        vy (double (or y 0))
+        z0 (double (or zoom 1.0))
+        bl (double (or left 0))
+        bt (double (or top 0))
+        bw (double (or width 0))
+        bh (double (or height 0))
+        px (- (double (if (some? (:x at)) (:x at) (+ bl (/ bw 2.0)))) bl)
+        py (- (double (if (some? (:y at)) (:y at) (+ bt (/ bh 2.0)))) bt)
+        z1 (clamp (double target-zoom) (double min-zoom) (double max-zoom))
+        k (/ z1 z0)]
+    {:x (- px (* (- px vx) k))
+     :y (- py (* (- py vy) k))
+     :zoom z1}))
+
+(defn viewport-fit
+  "Computes `{:x :y :zoom}` showing canvas `rect` centered within `box` minus `:padding`."
+  [{:keys [width height]} {:keys [left top right bottom]} {:keys [padding max-zoom] :or {padding 32 max-zoom 1}} min-z max-z]
+  (let [pad (viewport-sides padding)
+        room-x (- (double (or width 0)) (:left pad) (:right pad))
+        room-y (- (double (or height 0)) (:top pad) (:bottom pad))
+        rw (max 1.0 (- (double right) (double left)))
+        rh (max 1.0 (- (double bottom) (double top)))
+        z (clamp (min (/ room-x rw) (/ room-y rh) (double max-zoom))
+                 (double min-z)
+                 (double max-z))]
+    {:x (- (+ (:left pad) (/ room-x 2.0)) (* (+ (double left) (/ rw 2.0)) z))
+     :y (- (+ (:top pad) (/ room-y 2.0)) (* (+ (double top) (/ rh 2.0)) z))
+     :zoom z}))
+
+(defn viewport-reveal-delta
+  "Computes screen-pixel pan delta `{:dx :dy}` to minimally reveal canvas `rect` within `box`."
+  [{:keys [zoom] :as vp} box {:keys [left top right bottom]} {:keys [padding] :or {padding 24}}]
+  (let [z (double (or zoom 1.0))
+        seen (viewport-visible vp box)
+        pad (viewport-sides padding)
+        shift (fn [lo hi from to]
+                (cond
+                  (> (- hi lo) (- to from)) (- (/ (+ from to) 2.0) (/ (+ lo hi) 2.0))
+                  (< lo from) (- from lo)
+                  (> hi to) (- to hi)
+                  :else 0.0))
+        dx (shift (double left) (double right)
+                  (+ (:left seen) (/ (:left pad) z))
+                  (- (:right seen) (/ (:right pad) z)))
+        dy (shift (double top) (double bottom)
+                  (+ (:top seen) (/ (:top pad) z))
+                  (- (:bottom seen) (/ (:bottom pad) z)))]
+    {:dx (* dx z)
+     :dy (* dy z)}))
+
+(defn viewport-clamp-bounds
+  "Clamps a viewport `{:x :y :zoom}` so that a media/stage filling `[0..width] × [0..height]`
+   at zoom 1.0 always stays within the surface bounds (`zoom >= min-zoom`, no dead gutter).
+   Optional `snap-epsilon` snaps near-min zoom (e.g. `< min-zoom + 0.02`) cleanly to `min-zoom`."
+  ([vp box min-zoom max-zoom]
+   (viewport-clamp-bounds vp box min-zoom max-zoom 0.0))
+  ([{:keys [x y zoom]} {:keys [width height]} min-zoom max-zoom snap-epsilon]
+   (let [mn (max 1.0 (double (or min-zoom 1.0)))
+         mx (max mn (double (or max-zoom 8.0)))
+         eps (double (or snap-epsilon 0.0))
+         raw-z (clamp (double (or zoom mn)) mn mx)
+         z (if (and (pos? eps) (< raw-z (+ mn eps))) mn raw-z)
+         w (double (or width 0))
+         h (double (or height 0))]
+     (if (<= z mn)
+       {:x 0.0 :y 0.0 :zoom mn}
+       (let [min-x (- (* w (- z 1.0)))
+             min-y (- (* h (- z 1.0)))]
+         {:x (clamp (double (or x 0.0)) min-x 0.0)
+          :y (clamp (double (or y 0.0)) min-y 0.0)
+          :zoom z})))))
+
+(defn viewport-normalized
+  "Converts pixel viewport `{:x :y :zoom}` + surface `{:width :height}` to normalized `[0..1]`
+   full-frame coordinates `{:zoom :pan-x :pan-y :width :height :center-x :center-y}`."
+  [{:keys [x y zoom]} {:keys [width height]}]
+  (let [z (max 1.0 (double (or zoom 1.0)))
+        w (double (or width 0))
+        h (double (or height 0))
+        vis-w (/ 1.0 z)
+        vis-h (/ 1.0 z)
+        max-off (- 1.0 vis-w)
+        pan-x (if (and (> z 1.0) (pos? w))
+                (clamp (/ (- (double (or x 0.0))) (* w z)) 0.0 max-off)
+                0.0)
+        pan-y (if (and (> z 1.0) (pos? h))
+                (clamp (/ (- (double (or y 0.0))) (* h z)) 0.0 max-off)
+                0.0)]
+    {:zoom z
+     :pan-x pan-x
+     :pan-y pan-y
+     :width vis-w
+     :height vis-h
+     :center-x (+ pan-x (* 0.5 vis-w))
+     :center-y (+ pan-y (* 0.5 vis-h))}))
+
+(defn viewport-center-on-fraction
+  "Computes clamped pixel viewport `{:x :y :zoom}` centered on normalized fraction `(fx, fy)` in `[0..1]`."
+  [zoom {:keys [width height] :as box} fx fy min-zoom max-zoom]
+  (let [z (clamp (double (or zoom 1.0)) (max 1.0 (double (or min-zoom 1.0))) (double (or max-zoom 8.0)))
+        w (double (or width 0))
+        h (double (or height 0))
+        half (/ 0.5 z)
+        pan-x (- (clamp (double fx) 0.0 1.0) half)
+        pan-y (- (clamp (double fy) 0.0 1.0) half)]
+    (viewport-clamp-bounds
+      {:x (* (- pan-x) w z)
+       :y (* (- pan-y) h z)
+       :zoom z}
+      box
+      min-zoom
+      max-zoom)))

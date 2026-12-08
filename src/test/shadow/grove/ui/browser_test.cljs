@@ -7,9 +7,15 @@
     [cljs.test :as t :refer (deftest is)]
     [shadow.grove :as sg :refer (defc deftx <<)]
     [shadow.grove.ui :as ui]
+    [shadow.grove.ui.behavior.area :as area]
     [shadow.grove.ui.behavior.layers :as layers]
+    [shadow.grove.ui.behavior.pointer :as pointer]
+    [shadow.grove.ui.behavior.repeat :as repeat]
+    [shadow.grove.ui.behavior.viewport :as viewport]
     [shadow.grove.ui.dom :as dom]
+    [shadow.grove.ui.math :as math]
     [shadow.grove.ui.primitives.autocomplete :as autocomplete]
+    [shadow.grove.ui.primitives.button :as button]
     [shadow.grove.ui.primitives.checkbox :as checkbox]
     [shadow.grove.ui.primitives.collapsible :as collapsible]
     [shadow.grove.ui.primitives.combobox :as combobox]
@@ -26,6 +32,7 @@
     [shadow.grove.ui.primitives.tabs :as tabs]
     [shadow.grove.ui.primitives.toast :as toast]
     [shadow.grove.ui.primitives.toggle :as toggle]
+    [shadow.grove.ui.primitives.toolbar :as toolbar]
     [shadow.grove.ui.store :as store]))
 
 ;; ============================================================================
@@ -2930,3 +2937,457 @@
          (fn []
            (is (nil? (.getAttribute (q "[data-test='fn-inp']") "aria-required"))
                "removing native required attribute clears aria-required"))]))))
+
+;; ============================================================================
+;; 20. Button Primitive (Async Pending, Focusable-When-Disabled, Fieldset)
+;; ============================================================================
+
+(defc ui-button-harness [state-ref log-atom deferred-ref]
+  (ref save-btn (ui/use button/primitive {:pending-announcement "Saving"}))
+  (ref foc-dis-btn (ui/use button/primitive {:focusable-when-disabled? true}))
+  (ref span-btn (ui/use button/primitive {}))
+  (ref fs-btn (ui/use button/primitive {}))
+
+  (bind {:keys [disabled? fs-disabled?]} (sg/watch state-ref))
+  (bind {:keys [pending?]} (ui/sync! save-btn {:disabled? disabled?}))
+  (hook (ui/sync! foc-dis-btn {:disabled? true}))
+
+  (event ::button/action [_ _ ctrl]
+    (cond
+      (identical? ctrl save-btn)
+      (do
+        (swap! log-atom conj :save)
+        (let [p (js/Promise. (fn [resolve reject]
+                               (vreset! deferred-ref {:resolve resolve :reject reject})))]
+          (button/wait-until! ctrl p)))
+
+      (identical? ctrl foc-dis-btn)
+      (swap! log-atom conj :foc-dis)
+
+      (identical? ctrl span-btn)
+      (swap! log-atom conj :span)
+
+      (identical? ctrl fs-btn)
+      (swap! log-atom conj :fs)))
+
+  (render
+    (<< [:div
+         [:button {:data-test "save-btn" :ui/part [save-btn :root]}
+          (if pending? "Saving…" "Save")]
+         [:button {:data-test "foc-dis-btn" :ui/part [foc-dis-btn :root]} "Publish"]
+         [:span {:data-test "span-btn" :ui/part [span-btn :root]} "Custom"]
+         [:fieldset {:data-test "btn-fs" :disabled fs-disabled?}
+          [:button {:data-test "fs-btn" :ui/part [fs-btn :root]} "In Fieldset"]]])))
+
+(deftest button-primitive-browser-test
+  (let [state-ref (atom {:disabled? false :fs-disabled? true})
+        log-atom (atom [])
+        deferred-ref (volatile! nil)
+        {:keys [q unmount!]} (mount-test! (ui-button-harness state-ref log-atom deferred-ref))]
+    (t/async done
+      (run-steps! done unmount!
+        [(fn [] (wait-ms 35))
+
+         (fn []
+           (let [^js save-el (q "[data-test='save-btn']")
+                 ^js foc-el (q "[data-test='foc-dis-btn']")
+                 ^js span-el (q "[data-test='span-btn']")
+                 ^js fs-el (q "[data-test='fs-btn']")]
+             ;; Focusable-when-disabled keeps focus, uses aria-disabled, refuses presses
+             (is (false? (.-disabled foc-el)))
+             (is (= "true" (.getAttribute foc-el "aria-disabled")))
+             (.focus foc-el)
+             (is (identical? foc-el (dom/active-element)))
+             (.click foc-el)
+             (is (empty? @log-atom))
+
+             ;; Non-native span gets role="button", tabindex="0", and Enter/Space activation
+             (is (= "button" (.getAttribute span-el "role")))
+             (is (= "0" (.getAttribute span-el "tabindex")))
+             (.focus span-el)
+             (dispatch-key! span-el "Enter")
+             (is (= [:span] @log-atom))
+
+             ;; Ancestor <fieldset disabled> disables fs-btn
+             (is (true? (.-disabled fs-el)))
+             (is (.hasAttribute fs-el "data-disabled"))
+             (.click fs-el)
+             (is (= [:span] @log-atom))
+
+             ;; Clicking save-btn enters pending state, keeps focus, suppresses 2nd click
+             (.focus save-el)
+             (.click save-el)))
+
+         (fn []
+           (let [^js save-el (q "[data-test='save-btn']")]
+             (is (= [:span :save] @log-atom))
+             (is (= "true" (.getAttribute save-el "aria-busy")))
+             (is (= "true" (.getAttribute save-el "aria-disabled")))
+             (is (.hasAttribute save-el "data-pending"))
+             (is (false? (.-disabled save-el)) "pending button keeps focus (no native disabled)")
+             (is (identical? save-el (dom/active-element)))
+             (.click save-el)
+             (is (= [:span :save] @log-atom) "second click while pending is ignored")
+             ;; Settle promise
+             ((:resolve @deferred-ref) :ok)))
+
+         (fn []
+           (let [^js save-el (q "[data-test='save-btn']")]
+             (is (nil? (.getAttribute save-el "aria-busy")))
+             (is (not (.hasAttribute save-el "data-pending")))
+             ;; Enable fieldset and confirm fs-btn becomes active
+             (swap! state-ref assoc :fs-disabled? false)))
+
+         (fn []
+           (let [^js fs-el (q "[data-test='fs-btn']")]
+             (is (false? (.-disabled fs-el)))
+             (.click fs-el)
+             (is (= [:span :save :fs] @log-atom))))]))))
+
+;; ============================================================================
+;; 21. Toolbar + Toggle + Button Composition Browser Test
+;; ============================================================================
+
+(defc ui-toolbar-harness [state-ref log-atom]
+  (ref tb (ui/use toolbar/primitive {:orientation :horizontal}))
+  (ref pkg-tog (ui/use toggle/primitive {:toolbar tb}))
+  (ref mute-tog (ui/use toggle/primitive {:toolbar tb}))
+  (ref refresh-btn (ui/use button/primitive {}))
+
+  (bind {:keys [disabled? zoom-disabled? pkg? muted?]} (sg/watch state-ref))
+  (hook (ui/sync! tb {:disabled? disabled?}))
+  (hook (ui/sync! pkg-tog {:pressed? pkg?}))
+  (hook (ui/sync! mute-tog {:pressed? muted?}))
+
+  (event ::toggle/pressed-change [_ {:keys [value]} ctrl]
+    (cond
+      (identical? ctrl pkg-tog) (swap! state-ref assoc :pkg? value)
+      (identical? ctrl mute-tog) (swap! state-ref assoc :muted? value)))
+
+  (event ::button/action [_ _ ctrl]
+    (when (identical? ctrl refresh-btn)
+      (swap! log-atom conj :refresh)
+      (button/wait-until! ctrl (wait-ms 60))))
+
+  (event ::zoom-out! [_ _ _] (swap! log-atom conj :zoom-out))
+  (event ::zoom-in! [_ _ _] (swap! log-atom conj :zoom-in))
+
+  (render
+    (<< [:div {:data-test "tb-root" :aria-label "Camera controls" :ui/part [tb :root]}
+         [:div {:data-test "tb-grp" :aria-label "Zoom" :ui/part [tb :group]}
+          [:button {:data-test "tb-zout"
+                    :ui/part [tb :button {:id :zoom-out :disabled? zoom-disabled?}]
+                    :on-click ::zoom-out!} "−"]
+          [:button {:data-test "tb-zin"
+                    :ui/part [tb :button {:id :zoom-in}]
+                    :on-click ::zoom-in!} "+"]]
+         [:div {:data-test "tb-sep" :ui/part [tb :separator]}]
+         [:button {:data-test "tb-pkg" :ui/part [pkg-tog :root]} "Package"]
+         [:button {:data-test "tb-mute" :ui/part [mute-tog :root]} "Audio"]
+         [:button {:data-test "tb-refresh"
+                   :ui/parts [[refresh-btn :root] [tb :button {:id :refresh}]]} "Refresh"]
+         [:input {:data-test "tb-input" :type "text" :value "ab" :ui/part [tb :input {:id :find}]}]])))
+
+(deftest toolbar-and-toggle-composition-browser-test
+  (let [state-ref (atom {:disabled? false :zoom-disabled? true :pkg? false :muted? true})
+        log-atom (atom [])
+        {:keys [q unmount!]} (mount-test! (ui-toolbar-harness state-ref log-atom))]
+    (t/async done
+      (run-steps! done unmount!
+        [(fn [] (wait-ms 40))
+
+         (fn []
+           (let [^js root (q "[data-test='tb-root']")
+                 ^js sep (q "[data-test='tb-sep']")
+                 ^js zout (q "[data-test='tb-zout']")
+                 ^js zin (q "[data-test='tb-zin']")
+                 ^js pkg (q "[data-test='tb-pkg']")
+                 ^js mute (q "[data-test='tb-mute']")
+                 ^js refresh (q "[data-test='tb-refresh']")
+                 ^js inp (q "[data-test='tb-input']")]
+             (is (= "toolbar" (.getAttribute root "role")))
+             (is (= "horizontal" (.getAttribute root "aria-orientation")))
+             (is (= "separator" (.getAttribute sep "role")))
+             (is (= "vertical" (.getAttribute sep "aria-orientation")))
+
+             ;; Disabled zout is focusable (aria-disabled), first enabled zin gets tabindex="0"
+             (is (= "true" (.getAttribute zout "aria-disabled")))
+             (is (= "0" (.getAttribute zin "tabindex")))
+             (is (= "-1" (.getAttribute zout "tabindex")))
+             (is (= "-1" (.getAttribute pkg "tabindex")))
+             (is (= "-1" (.getAttribute mute "tabindex")))
+             (is (= "-1" (.getAttribute refresh "tabindex")))
+
+             ;; Clicking disabled zout is refused by toolbar capture guard
+             (.click zout)
+             (is (empty? @log-atom))
+
+             ;; ArrowLeft from zin reaches disabled zout, ArrowRight moves through toggles & refresh
+             (.focus zin)
+             (dispatch-key! zin "ArrowLeft")
+             (is (identical? zout (dom/active-element)) "disabled toolbar button remains reachable via arrows")
+             (dispatch-key! zout "ArrowRight")
+             (is (identical? zin (dom/active-element)))
+             (dispatch-key! zin "ArrowRight")
+             (is (identical? pkg (dom/active-element)) "arrows move into toolbar-scoped toggle")
+             (is (= "false" (.getAttribute pkg "aria-pressed")) "arrowing never presses toggle")
+             (is (= "0" (.getAttribute pkg "tabindex")))
+             (is (= "-1" (.getAttribute zin "tabindex")))
+
+             ;; Pressing toggle works and keeps focus in toolbar
+             (.click pkg)
+             (dispatch-key! pkg "ArrowRight")
+             (is (identical? mute (dom/active-element)))
+             (dispatch-key! mute "ArrowRight")
+             (is (identical? refresh (dom/active-element)) "arrows reach composed button/toolbar item")
+
+             ;; Moving forward into text input places caret at end (2), internal arrows stay inside
+             (dispatch-key! refresh "ArrowRight")
+             (is (identical? inp (dom/active-element)))
+             (is (= 2 (.-selectionStart inp)) "entering input forward places caret at far end")
+             (.setSelectionRange inp 1 1)
+             (dispatch-key! inp "ArrowRight")
+             (is (identical? inp (dom/active-element)))
+             ;; At end of input, ArrowRight wraps back to zout
+             (.setSelectionRange inp 2 2)
+             (dispatch-key! inp "ArrowRight")
+             (is (identical? zout (dom/active-element)))
+
+             ;; Clicking composed refresh button runs async pending action
+             (.click refresh)))
+
+         (fn []
+           (let [^js pkg (q "[data-test='tb-pkg']")
+                 ^js refresh (q "[data-test='tb-refresh']")]
+             (is (= "true" (.getAttribute pkg "aria-pressed")))
+             (is (= [:refresh] @log-atom))
+             (is (= "true" (.getAttribute refresh "aria-busy")))
+             (is (.hasAttribute refresh "data-pending"))
+             (wait-ms 80)))
+
+         (fn []
+           (let [^js refresh (q "[data-test='tb-refresh']")]
+             (is (not (.hasAttribute refresh "data-pending")))
+             ;; Disabling toolbar disables nested toggles too
+             (swap! state-ref assoc :disabled? true)))
+
+         (fn []
+           (let [^js pkg (q "[data-test='tb-pkg']")]
+             (is (= "true" (.getAttribute pkg "aria-disabled")))
+             (is (.hasAttribute pkg "data-disabled"))))]))))
+
+;; ============================================================================
+;; 22. Area (2D Direct Manipulation) + Viewport (Pan/Zoom/Pinch) + Hold Tests
+;; ============================================================================
+
+(def test-area-primitive
+  (store/define-primitive
+    {:name ::test-area
+     :controlled #{:pos}
+     :state (fn [_] {:pos {:x 0.5 :y 0.5} :disabled? false})
+     :sync (fn [_ opts]
+             (cond-> {:disabled? (boolean (:disabled? opts))}
+               (contains? opts :pos) (assoc :pos (:pos opts))))
+     :api (fn [ctx]
+            (area/create-area ctx
+              {:value :pos
+               :set (fn [next-v details] ((:change ctx) :pos next-v details))
+               :on-commit (fn [v details] ((:commit ctx) :pos v details))
+               :x (constantly {:min 0 :max 1 :step 0.1 :label "Pan X"})
+               :y (constantly {:min 0 :max 1 :step 0.1 :label "Pan Y"})
+               :invert-y? false
+               :disabled? #(:disabled? (store/store-get (:store ctx)))}))
+     :slots
+     {:pad {:on {:pointerdown (fn [e {:keys [api el]}] (area/pointerdown! api e el))}}
+      :thumb {:role "slider"
+              :focus :tab-stop
+              :keys [:ArrowLeft :ArrowRight :ArrowUp :ArrowDown :PageUp :PageDown :Home :End]
+              :attrs (fn [state {:keys [api]}]
+                       (assoc (area/thumb-attrs api state)
+                         :style (area/thumb-style api state)))
+              :on {:keydown (fn [e {:keys [api]}] (area/keydown! api e))}}}}))
+
+(defc ui-area-harness [log-atom]
+  (ref pad (ui/use test-area-primitive {}))
+  (bind {:keys [pos]} (ui/sync! pad))
+
+  (event ::pos-commit [_ {:keys [value reason]} _]
+    (swap! log-atom conj [:commit value reason]))
+
+  (render
+    (<< [:div {:data-test "area-pad"
+               :style {:position "relative" :width "200px" :height "100px"}
+               :ui/part [pad :pad]}
+         [:div {:data-test "area-thumb"
+                :ui/part [pad :thumb]}]])))
+
+(deftest area-2d-behavior-browser-test
+  (let [log-atom (atom [])
+        {:keys [q unmount!]} (mount-test! (ui-area-harness log-atom))]
+    (t/async done
+      (run-steps! done unmount!
+        [(fn [] (wait-ms 35))
+
+         (fn []
+           (let [^js pad (q "[data-test='area-pad']")
+                 ^js thumb (q "[data-test='area-thumb']")
+                 ^js r (.getBoundingClientRect pad)]
+             (is (= "slider" (.getAttribute thumb "role")))
+             (is (= "2D slider" (.getAttribute thumb "aria-roledescription")))
+             (is (= "0.5" (.getAttribute thumb "aria-valuenow")))
+
+             ;; Pointerdown at (25%, 80%) on top-down pad (invert-y? false) -> x=0.3, y=0.8 (step 0.1)
+             (.dispatchEvent pad
+               (js/PointerEvent. "pointerdown"
+                 #js {:bubbles true :cancelable true :button 0 :buttons 1 :pointerId 7 :pointerType "mouse"
+                      :clientX (+ (.-left r) (* 0.25 (.-width r)))
+                      :clientY (+ (.-top r) (* 0.8 (.-height r)))}))
+             (.dispatchEvent js/document
+               (js/PointerEvent. "pointerup"
+                 #js {:bubbles true :cancelable true :button 0 :buttons 0 :pointerId 7 :pointerType "mouse"
+                      :clientX (+ (.-left r) (* 0.25 (.-width r)))
+                      :clientY (+ (.-top r) (* 0.8 (.-height r)))}))))
+
+         (fn []
+           (let [^js thumb (q "[data-test='area-thumb']")]
+             (is (= "0.3" (.getAttribute thumb "aria-valuenow")))
+             (is (= "Pan X 30%, Pan Y 80%" (.getAttribute thumb "aria-valuetext")))
+             ;; Keyboard ArrowRight steps +0.1 on X; ArrowDown steps +0.1 on Y (invert-y? false)
+             (.focus thumb)
+             (dispatch-key! thumb "ArrowRight")
+             (dispatch-key! thumb "ArrowDown")))
+
+         (fn []
+           (let [^js thumb (q "[data-test='area-thumb']")]
+             (is (= "0.4" (.getAttribute thumb "aria-valuenow")))
+             (is (= "Pan X 40%, Pan Y 90%" (.getAttribute thumb "aria-valuetext")))
+             (is (= 3 (count @log-atom)))))]))))
+
+(def test-viewport-primitive
+  (store/define-primitive
+    {:name ::test-vp
+     :live #{:viewport}
+     :state (fn [_] {:viewport {:x 0.0 :y 0.0 :zoom 1.0}})
+     :api (fn [ctx]
+            (viewport/create-viewport ctx
+              {:key :viewport
+               :surface #((:element ctx) :surface)
+               :min-zoom (constantly 1.0)
+               :max-zoom (constantly 8.0)
+               :clamp (fn [vp box] (math/viewport-clamp-bounds vp box 1.0 8.0 0.02))
+               :can-pan? (fn [_ vp] (> (:zoom vp) 1.0))}))
+     :slots
+     {:surface {:attrs (fn [_ _] {:tabindex "0"})
+                :on {:pointerdown (fn [e {:keys [api]}] (viewport/pointerdown! api e))
+                     :keydown (fn [e {:keys [api]}] (viewport/keydown! api e))}}
+      :world {:live (fn [state {:keys [api]}]
+                      {:style (viewport/style api state)})}}}))
+
+(defc ui-viewport-harness [render-count refs-atom]
+  (ref vp (ui/use test-viewport-primitive {}))
+  (hook (swap! refs-atom assoc :vp vp))
+  (render
+    (do
+      (swap! render-count inc)
+      (<< [:div {:data-test "vp-surface"
+                 :style {:position "relative" :width "400px" :height "200px" :overflow "hidden"}
+                 :ui/part [vp :surface]}
+           [:div {:data-test "vp-world"
+                  :style {:position "absolute" :inset "0"}
+                  :ui/part [vp :world]}]]))))
+
+(deftest viewport-bounded-pan-pinch-and-zero-rerender-test
+  (let [render-count (atom 0)
+        refs-atom (atom {})
+        announced (atom [])
+        {:keys [q unmount!]} (mount-test! (ui-viewport-harness render-count refs-atom))]
+    (dom/set-announcer! (fn [txt _] (swap! announced conj txt)))
+    (t/async done
+      (run-steps! done
+        (fn []
+          (dom/set-announcer! nil)
+          (unmount!))
+        [(fn [] (wait-ms 35))
+
+         (fn []
+           (let [^js surf (q "[data-test='vp-surface']")
+                 ^js world (q "[data-test='vp-world']")
+                 ^js r (.getBoundingClientRect surf)
+                 before-renders @render-count]
+             ;; At 1x, single touch does NOT preventDefault (preserves vertical page scroll)
+             (let [t1 (js/PointerEvent. "pointerdown"
+                        #js {:bubbles true :cancelable true :button 0 :buttons 1
+                             :pointerId 11 :pointerType "touch"
+                             :clientX (+ (.-left r) 100) :clientY (+ (.-top r) 100)})]
+               (.dispatchEvent surf t1)
+               (is (false? (.-defaultPrevented t1)) "1x single touch leaves native scroll unblocked"))
+
+             ;; Adding 2nd touch finger promotes into pinch-zoom from 1x!
+             (let [t2 (js/PointerEvent. "pointerdown"
+                        #js {:bubbles true :cancelable true :button 0 :buttons 1
+                             :pointerId 12 :pointerType "touch"
+                             :clientX (+ (.-left r) 200) :clientY (+ (.-top r) 100)})]
+               (.dispatchEvent surf t2)
+               (is (true? (.-defaultPrevented t2)) "2nd touch finger engages pinch"))
+
+             ;; Spread fingers 2x apart (100px -> 200px) -> zoom becomes ~2.0
+             (.dispatchEvent js/document
+               (js/PointerEvent. "pointermove"
+                 #js {:bubbles true :cancelable true :button 0 :buttons 1
+                      :pointerId 12 :pointerType "touch"
+                      :clientX (+ (.-left r) 300) :clientY (+ (.-top r) 100)}))
+             (is (.hasAttribute surf "data-panning"))
+             (is (= 2.0 (:zoom (viewport/get-viewport (:api (ui/unwrap-inst (:vp @refs-atom)))))))
+
+             ;; Lift both fingers
+             (.dispatchEvent js/document
+               (js/PointerEvent. "pointerup"
+                 #js {:bubbles true :cancelable true :pointerId 12 :pointerType "touch"}))
+             (.dispatchEvent js/document
+               (js/PointerEvent. "pointerup"
+                 #js {:bubbles true :cancelable true :pointerId 11 :pointerType "touch"}))
+             (is (not (.hasAttribute surf "data-panning")))
+
+             ;; Keyboard '+' zooms in and announces; '0' resets to 1x
+             (.focus surf)
+             (dispatch-key! surf "+")
+             (is (= 2.5 (:zoom (viewport/get-viewport (:api (ui/unwrap-inst (:vp @refs-atom)))))))
+             (is (= ["Zoom 250%"] @announced))
+
+             (dispatch-key! surf "0")
+             (is (= 1.0 (:zoom (viewport/get-viewport (:api (ui/unwrap-inst (:vp @refs-atom)))))))
+             (is (= "translate(0px, 0px) scale(1)" (.. world -style -transform)))
+
+             ;; Live viewport updates triggered ZERO component re-renders!
+             (is (= before-renders @render-count)
+                 "live pan/pinch/zoom updates cause 0 component re-renders")))]))))
+
+(deftest bind-hold-behavior-browser-test
+  (let [el (js/document.createElement "button")
+        events (atom [])
+        unbind (repeat/bind-hold! el
+                 {:delay-ms 40
+                  :on-hold (fn [{:keys [input count]}] (swap! events conj [:hold input count]))
+                  :on-end (fn [{:keys [held? canceled?]}] (swap! events conj [:end held? canceled?]))})]
+    (js/document.body.appendChild el)
+    (t/async done
+      (run-steps! done
+        (fn []
+          (unbind)
+          (.remove el))
+        [(fn []
+           (.dispatchEvent el
+             (js/PointerEvent. "pointerdown"
+               #js {:bubbles true :cancelable true :button 0 :buttons 1 :pointerId 1 :pointerType "mouse"
+                    :clientX 10 :clientY 10}))
+           (is (.hasAttribute el "data-holding"))
+           (wait-ms 65))
+
+         (fn []
+           (is (.hasAttribute el "data-held"))
+           (.dispatchEvent js/document
+             (js/PointerEvent. "pointerup"
+               #js {:bubbles true :cancelable true :button 0 :buttons 0 :pointerId 1 :pointerType "mouse"
+                    :clientX 10 :clientY 10}))
+           (is (not (.hasAttribute el "data-holding")))
+           (is (= [[:hold "mouse" 1] [:end true false]] @events)))]))))

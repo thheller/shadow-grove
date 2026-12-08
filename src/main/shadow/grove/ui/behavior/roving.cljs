@@ -22,13 +22,15 @@
   (field loop-fn)
   (field ^boolean remember? false)
   (field disabled-fn)
+  (field focusable-fn)
   (field preferred-fn)
+  (field registered {})
   (field remembered nil)
   (field holder nil)
   (field ^boolean moving? false)
 
   (constructor [this init-ctx opts]
-    (let [{:keys [key orientation loop? disabled? preferred?]
+    (let [{:keys [key orientation loop? disabled? focusable? preferred?]
            :or {key :stop
                 orientation (constantly :horizontal)
                 loop? (constantly true)
@@ -44,7 +46,9 @@
       (set! loop-fn loop?)
       (set! remember? (boolean (:remember? opts false)))
       (set! disabled-fn disabled?)
+      (set! focusable-fn focusable?)
       (set! preferred-fn preferred?)
+      (set! registered {})
       (let [unsub (store/store-subscribe st
                     (fn [{:keys [changed]}]
                       (when (and (not moving?) (not (contains? changed stop-key)))
@@ -60,23 +64,41 @@
       (finally
         (set! moving? false))))
 
+  (entry-focusable? [_ entry]
+    (let [^js el (:el entry)]
+      (and el
+           (dom/el-visible? el)
+           (if (fn? focusable-fn)
+             (boolean (focusable-fn entry))
+             (not (disabled-fn entry))))))
+
   (compute-stop [this]
     (let [items (p/-roving-items this)]
       (when (seq items)
         (let [cands (mapv (fn [entry]
                             {:key (:key entry)
                              :disabled? (boolean (disabled-fn entry))
-                             :focusable? (dom/el-visible? (:el entry))
+                             :focusable? (.entry-focusable? this entry)
                              :preferred? (boolean (preferred-fn entry))})
                       items)
               held (if remember?
                      remembered
                      (some #(when (identical? (:el %) holder) (:key %)) items))]
-          (math/roving-stop cands held)))))
+          (or (when (and (fn? focusable-fn) (some? held))
+                (some #(when (and (= held (:key %)) (:focusable? %)) held) cands))
+              (math/roving-stop cands held))))))
 
   p/IRoving
   (-roving-items [_]
-    (dom/elements-in-order ctx slot))
+    (if (seq registered)
+      (dom/in-document-order
+        (into []
+          (keep (fn [[_ entry]]
+                  (let [^js el (:el entry)]
+                    (when (and el (.-isConnected el))
+                      entry))))
+          registered))
+      (dom/elements-in-order ctx slot)))
 
   (-roving-check! [this]
     (let [next-stop (.compute-stop this)]
@@ -92,12 +114,12 @@
                       (mapv (fn [e]
                               {:key (:key e)
                                :disabled? (boolean (disabled-fn e))
-                               :focusable? true
+                               :focusable? (if (fn? focusable-fn) (boolean (focusable-fn e)) true)
                                :preferred? (boolean (preferred-fn e))})
                         items)
                       [{:key (:key part)
                         :disabled? (boolean (disabled-fn part))
-                        :focusable? true
+                        :focusable? (if (fn? focusable-fn) (boolean (focusable-fn part)) true)
                         :preferred? (boolean (preferred-fn part))}])
               chosen (math/roving-stop cands remembered)]
           (if (= chosen (:key part)) "0" "-1")))))
@@ -107,7 +129,7 @@
       (if (nil? item-key)
         (let [stop-k (or (get (store/store-get store) stop-key) (.compute-stop this))
               target (or (some #(when (= (:key %) stop-k) (:el %)) items)
-                         (:el (first (remove disabled-fn items))))]
+                         (:el (first (filter #(.entry-focusable? this %) items))))]
           (dom/move-focus! target {:prevent-scroll? false}))
         (let [target (some #(when (= (:key %) item-key) (:el %)) items)]
           (.set-stop! this item-key)
@@ -121,7 +143,7 @@
       (let [orient (orientation-fn)
             step (math/step-for (.-key event) orient (dom/is-rtl? el))]
         (when (some? step)
-          (let [all (filterv (fn [e] (and (not (disabled-fn e)) (dom/el-visible? (:el e))))
+          (let [all (filterv #(.entry-focusable? this %)
                       (p/-roving-items this))
                 idx (loop [i 0]
                       (cond
@@ -146,6 +168,10 @@
 
   (-roving-bind [this ^js el part]
     (let [k (:key part)
+          explicit? (nil? slot)
+          entry {:key k :el el :props (:props part)}
+          _ (when explicit?
+              (set! registered (assoc registered k entry)))
           off-focus (dom/on el "focus"
                       (fn [_]
                         (set! holder el)
@@ -164,6 +190,8 @@
       (fn []
         (when off-focus (off-focus))
         (when off-blur (off-blur))
+        (when (and explicit? (identical? (:el (get registered k)) el))
+          (set! registered (dissoc registered k)))
         (let [had-focus? (or (identical? (dom/active-element) el)
                              (identical? holder el))]
           (when (identical? holder el)

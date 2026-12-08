@@ -26,13 +26,16 @@ Pure CLJS Kernel (tested in Node & Chromium via src/test/shadow/grove/ui/kernel_
 
 Browser Platform & Composable Behaviors (CLJS — built with `shadow.cljs.modern/defclass` + protocols; browser-tested in src/test/shadow/grove/ui/browser_test.cljs)
 ├── shadow/grove/ui/base.css   Static @layer ui-sdk reset (included via :shadow.css/include)
-├── shadow.grove.ui.dom        Input modality tracker, multi-channel DOM patcher, tabbables/visibility/order
+├── shadow.grove.ui.dom        Input modality tracker, multi-channel DOM patcher, tabbables/visibility/order, live announcements (`announce!`), button/fieldset helpers
 └── shadow.grove.ui.behavior.*
     ├── roving                 RovingFocus (IRoving) + sliding active indicator CSS vars
+    ├── pointer                rAF-coalesced drag (`bind-drag!`), single-drag `DragSession`, click suppression (`swallow-next-click!`)
+    ├── area                   2D direct-manipulation surface (`create-area` / IArea — color pads, XY mixers, pan minimaps)
+    ├── viewport               Pan/zoom/pinch/wheel/keyboard viewport (`create-viewport` / IViewport — infinite canvases & bounded media frames)
     ├── layers                 Global overlay stack, Top Layer, ref-counted inert & scroll-lock, position!, WAAPI motion
     ├── popup                  PopupController (IOverlay, IPopupController) + presets + reusable popup-*-slot builders
     ├── listbox                Typeahead, SelectionModel (ISelection), Listbox (IListbox)
-    └── repeat                 Press-and-hold auto-repeat for steppers
+    └── repeat                 Press-and-hold (`bind-hold!`) and hold-to-repeat (`bind-repeat!`) for steppers & actions
 
 Shadow-Grove Adapter
 └── shadow.grove.ui            (ref ctrl (ui/use ...)), (hook (ui/sync! ...)) / (bind ... (ui/sync! ...)),
@@ -40,9 +43,11 @@ Shadow-Grove Adapter
                                (ui/when-present [ctrl :slot] ...), :ui/part, :ui/parts
 
 Headless Primitives (shadow.grove.ui.primitives.*)
+├── button                     Action button with async `pending?` / `wait-until!`, `aria-busy`, `focusable-when-disabled?`, `<fieldset>` support
+├── toolbar                    `role="toolbar"` roving tab stop (`:root`, `:button`, `:link`, `:input`, `:group`, `:separator`) + nested `toggle` integration
 ├── switch                     role="switch", cancelable toggle
 ├── checkbox                   Tri-state Checkbox (primitive) + Checkbox Group (group-primitive)
-├── toggle                     Pressed Toggle button (primitive) + roving Toggle Group (group-primitive)
+├── toggle                     Pressed Toggle button (primitive) + roving Toggle Group (group-primitive), composable inside `toolbar`
 ├── radio                      Radio Group (radiogroup/radio), roving focus, Arrow navigation
 ├── segmented-control          radiogroup/radio, roving focus, sliding indicator
 ├── tabs                       tablist/tab/tabpanel, automatic/manual activation, sliding indicator
@@ -261,7 +266,11 @@ Every slot function receives `part`:
 | `popups/layers.ts`, `popups/inert.ts`, `popups/scroll-lock.ts`, `popups/position.ts`, `motion/presence.ts`, `disclosure/panel.ts` | `shadow.grove.ui.behavior.layers` + `math` | Global overlay stack, persistent Top Layer (`bind-persistent-layer!`), ref-counted `inert` & scroll lock, live `position!`, WAAPI `animate-in!`/`animate-out!`/`bind-panel!`. |
 | `popups/popup.ts`, `popups/presets.ts` | `shadow.grove.ui.behavior.popup` | Presets `:popover`, `:dialog`, `:alert-dialog`, `:drawer`, `:select`, `:tooltip` + reusable `popup-*-slot` builders. |
 | `lists/listbox.ts`, `lists/typeahead.ts`, `selection/selection.ts`, `text/*` | `shadow.grove.ui.behavior.listbox` + `math` | Virtual/real focus, fuzzy/contains/starts-with filtering, diacritic-folded typeahead, single/multi/Shift-range selection. |
-| `number/repeat.ts`, `number/step.ts` | `shadow.grove.ui.behavior.repeat` + `math` | Hold-to-repeat with pointer-leave pause & synthetic click suppression; exact decimal snapping. |
+| `number/repeat.ts`, `direct-manipulation/{hold,repeat}.ts` | `shadow.grove.ui.behavior.repeat` + `math` | `bind-hold!` & `bind-repeat!` with pointer-leave pause, touch scroll safety & click suppression; exact decimal snapping. |
+| `drag-and-drop/pointer.ts` | `shadow.grove.ui.behavior.pointer` | `bind-drag!`, `create-drag-session`, `swallow-next-click!`, `is-drag?`. |
+| `direct-manipulation/area.ts` | `shadow.grove.ui.behavior.area` | `create-area` 2D direct-manipulation surface (pointer drag + 2D slider keyboard/ARIA). |
+| `canvas/viewport.ts` | `shadow.grove.ui.behavior.viewport` + `math` | `create-viewport` live pan/zoom/pinch/wheel/keyboard/findable behavior with optional `:clamp` & `:can-pan?` for bounded media. |
+| `platform/{announce,button}.ts`, `forms/form.ts` | `shadow.grove.ui.dom` | `announce!`, `prepare-announcements!`, `button-element*`, `watch-form-disabled!`. |
 | `@ui-sdk/react` (`preview`/`view`/`handOver`/`keep`/`asChild`) & `@ui-sdk/web` (Custom Elements) | `shadow.grove.ui` (`.cljs`) | Replaced entirely by Shadow-Grove `IRefInit`/`IRefDidUpdate`/`IRefDestroy`/`IDeref`/`IWatchable` + `:ui/part`/`:ui/parts` custom attributes. |
 
 ### 4.2 TS-to-CLJS Translation Cheat-Sheet
@@ -284,9 +293,8 @@ When reading a primitive under `node_modules/@ui-sdk/core/dist/components/<name>
 | --- | --- | --- | --- |
 | **`menu` / `context-menu`** | `popup` (`:popover` / `:select` preset) + `listbox` (`focus: :real`) + `roving` | Submenu hover-intent triangle (optional) | Table row action menus, right-click context menus, overflow tool menus |
 | **`command` (⌘K palette)** | `dialog` + `listbox` (fuzzy filter, live `:highlighted`) | Global shortcut helper (tiny `keydown` listener) | Command palettes, global quick-jump navigation, fuzzy action search |
-| **`color-picker`** | `slider` (1D hue/alpha) + `math/clamp` | 2D pointer area drag (`foundation/direct-manipulation` + `foundation/color` HSV/RGB conversions) | Theme editors, design canvases, brand/palette pickers |
+| **`color-picker`** | `slider` (1D hue/alpha) + `behavior/area` (2D pad) + `math/clamp` | `foundation/color` HSV/RGB/OKLCH conversions | Theme editors, design canvases, brand/palette pickers |
 | **`date-picker` / `calendar`** | `popup` + `roving` (`:orientation :both` 2D grid) | Pure CLJS calendar grid math (`foundation/date`) | Scheduling inputs, booking forms, custom date-range filters for charts |
-| **`toolbar`** | `roving/create-roving-focus` | None | Rich-text formatting bars, data table and chart action toolbars |
 | **`tree`** | `roving` + `listbox/create-selection` + `collapsible` | Tree-node expand/collapse + Left/Right parent/child navigation | File explorers, nested navigation sidebars, JSON/schema inspectors |
 | **`meter` / `progress`** | `store` + `math/value->percent` | None (~35 LOC) | Upload/task progress indicators, storage/quota gauges, health meters |
 

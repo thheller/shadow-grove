@@ -7,6 +7,7 @@
     [cljs.test :refer (deftest is testing)]
     [shadow.grove.ui.math :as math]
     [shadow.grove.ui.primitives.autocomplete :as autocomplete]
+    [shadow.grove.ui.primitives.button :as button]
     [shadow.grove.ui.primitives.checkbox :as checkbox]
     [shadow.grove.ui.primitives.collapsible :as collapsible]
     [shadow.grove.ui.primitives.combobox :as combobox]
@@ -23,6 +24,7 @@
     [shadow.grove.ui.primitives.tabs :as tabs]
     [shadow.grove.ui.primitives.toast :as toast]
     [shadow.grove.ui.primitives.toggle :as toggle]
+    [shadow.grove.ui.primitives.toolbar :as toolbar]
     [shadow.grove.ui.protocols :as p]
     [shadow.grove.ui.roles :as roles]
     [shadow.grove.ui.store :as store]))
@@ -105,8 +107,10 @@
                combobox/primitive
                autocomplete/primitive
                field/primitive
-               field/fieldset-primitive]]
-    (is (= 24 (count prims)))
+               field/fieldset-primitive
+               button/primitive
+               toolbar/primitive]]
+    (is (= 26 (count prims)))
     (doseq [pr prims]
       (is (empty? (:role-warnings pr))
           (str "Expected 0 ARIA warnings on " (:name pr) ", got: " (pr-str (:role-warnings pr)))))))
@@ -729,3 +733,110 @@
         (is (= "fs1-legend" (:aria-labelledby attrs)))
         (is (= "fs1-description" (:aria-describedby attrs))))
       (store/destroy-instance! fs))))
+
+(deftest field-keeps-key-and-viewport-math-test
+  (testing "field-keeps-key? protects caret navigation and releases at input boundaries"
+    (is (true? (math/field-keeps-key? "Home" {:start 0 :end 0 :length 5 :rtl? false :uses-up-down? false})))
+    (is (true? (math/field-keeps-key? "End" {:start 5 :end 5 :length 5 :rtl? false :uses-up-down? false})))
+    (is (false? (math/field-keeps-key? "ArrowLeft" {:start 0 :end 0 :length 5 :rtl? false :uses-up-down? false})))
+    (is (true? (math/field-keeps-key? "ArrowLeft" {:start 2 :end 2 :length 5 :rtl? false :uses-up-down? false})))
+    (is (false? (math/field-keeps-key? "ArrowRight" {:start 5 :end 5 :length 5 :rtl? false :uses-up-down? false})))
+    (is (true? (math/field-keeps-key? "ArrowRight" {:start 2 :end 2 :length 5 :rtl? false :uses-up-down? false})))
+    (is (true? (math/field-keeps-key? "ArrowLeft" {:start 0 :end 3 :length 5 :rtl? false :uses-up-down? false})))
+    (is (false? (math/field-keeps-key? "ArrowUp" {:start 0 :end 0 :length 5 :rtl? false :uses-up-down? false})))
+    (is (true? (math/field-keeps-key? "ArrowUp" {:start 0 :end 0 :length 5 :rtl? false :uses-up-down? true})))
+    ;; RTL flips backward/forward
+    (is (false? (math/field-keeps-key? "ArrowRight" {:start 0 :end 0 :length 5 :rtl? true :uses-up-down? false})))
+    (is (true? (math/field-keeps-key? "ArrowLeft" {:start 0 :end 0 :length 5 :rtl? true :uses-up-down? false}))))
+
+  (testing "canvas viewport coordinate conversions, zoom-around-point, fit, and reveal"
+    (let [box {:left 100.0 :top 50.0 :width 400.0 :height 200.0}
+          vp {:x -40.0 :y -20.0 :zoom 2.0}
+          pt (math/viewport-to-canvas vp box 200.0 150.0)
+          back (math/viewport-to-screen vp box pt)
+          vis (math/viewport-visible vp box)]
+      (is (= {:x 70.0 :y 60.0} pt))
+      (is (= {:x 200.0 :y 150.0} back))
+      (is (= {:left 20.0 :top 10.0 :right 220.0 :bottom 110.0} vis))
+
+      ;; Zooming around a client point preserves the canvas point beneath it
+      (let [at {:x 260.0 :y 130.0}
+            before (math/viewport-to-canvas vp box (:x at) (:y at))
+            vp2 (math/viewport-zoom-to vp box 4.0 at 0.1 8.0)
+            after (math/viewport-to-canvas vp2 box (:x at) (:y at))]
+        (is (= 4.0 (:zoom vp2)))
+        (is (< (js/Math.abs (- (:x before) (:x after))) 1e-6))
+        (is (< (js/Math.abs (- (:y before) (:y after))) 1e-6)))
+
+      ;; Fit centers a rect inside box with padding
+      (let [fitted (math/viewport-fit box {:left 0 :top 0 :right 200 :bottom 100} {:padding 0 :max-zoom 4} 0.1 4)]
+        (is (= 2.0 (:zoom fitted)))
+        (is (= 0.0 (:x fitted)))
+        (is (= 0.0 (:y fitted))))
+
+      ;; Reveal computes minimal shift to bring an off-screen box into view
+      (let [delta (math/viewport-reveal-delta {:x 0.0 :y 0.0 :zoom 1.0} box
+                    {:left 450 :top 20 :right 500 :bottom 60} {:padding 10})]
+        (is (= -110.0 (:dx delta)))
+        (is (= 0.0 (:dy delta))))))
+
+  (testing "bounded viewport clamping, normalized frame coordinates, and center-on-fraction"
+    (let [box {:left 0.0 :top 0.0 :width 400.0 :height 200.0}]
+      (is (= {:x 0.0 :y 0.0 :zoom 1.0}
+             (math/viewport-clamp-bounds {:x -50.0 :y -50.0 :zoom 1.01} box 1.0 8.0 0.02)))
+      (is (= {:x -400.0 :y -200.0 :zoom 2.0}
+             (math/viewport-clamp-bounds {:x -999.0 :y -999.0 :zoom 2.0} box 1.0 8.0 0.02)))
+      (is (= {:x 0.0 :y 0.0 :zoom 2.0}
+             (math/viewport-clamp-bounds {:x 50.0 :y 50.0 :zoom 2.0} box 1.0 8.0 0.02)))
+
+      (let [norm (math/viewport-normalized {:x -200.0 :y -100.0 :zoom 2.0} box)]
+        (is (= 2.0 (:zoom norm)))
+        (is (= 0.25 (:pan-x norm)))
+        (is (= 0.25 (:pan-y norm)))
+        (is (= 0.5 (:width norm)))
+        (is (= 0.5 (:height norm)))
+        (is (= 0.5 (:center-x norm)))
+        (is (= 0.5 (:center-y norm))))
+
+      (let [centered (math/viewport-center-on-fraction 2.0 box 0.5 0.5 1.0 8.0)]
+        (is (= {:x -200.0 :y -100.0 :zoom 2.0} centered)))
+      (let [clamped-corner (math/viewport-center-on-fraction 2.0 box 1.0 1.0 1.0 8.0)]
+        (is (= {:x -400.0 :y -200.0 :zoom 2.0} clamped-corner))))))
+
+(deftest button-and-toolbar-kernel-test
+  (testing "button disabled, focusable-when-disabled, and pending attrs"
+    (let [dis-btn (store/create-instance button/primitive {:disabled? true} {})
+          foc-btn (store/create-instance button/primitive {:disabled? true :focusable-when-disabled? true} {})
+          pend-btn (store/create-instance button/primitive {:pending? true} {})]
+      (store/store-set! (:store dis-btn) {:element :button})
+      (store/store-set! (:store foc-btn) {:element :button})
+      (store/store-set! (:store pend-btn) {:element :button})
+      (let [a1 (store/part-attrs dis-btn :root {} nil)
+            a2 (store/part-attrs foc-btn :root {} nil)
+            a3 (store/part-attrs pend-btn :root {} nil)]
+        (is (true? (:disabled a1)))
+        (is (nil? (:aria-disabled a1)))
+        (is (= "" (:data-disabled a1)))
+
+        (is (nil? (:disabled a2)))
+        (is (= "true" (:aria-disabled a2)))
+        (is (= "" (:data-disabled a2)))
+
+        (is (nil? (:disabled a3)))
+        (is (= "true" (:aria-disabled a3)))
+        (is (= "true" (:aria-busy a3)))
+        (is (= "" (:data-pending a3))))
+      (store/destroy-instance! dis-btn)
+      (store/destroy-instance! foc-btn)
+      (store/destroy-instance! pend-btn)))
+
+  (testing "toolbar orientation, separator perpendicular orientation, and item disabled attrs"
+    (let [tb (store/create-instance toolbar/primitive {:orientation :vertical :disabled? false} {})]
+      (is (= "vertical" (:aria-orientation (store/part-attrs tb :root {} nil))))
+      (is (= "horizontal" (:aria-orientation (store/part-attrs tb :separator {} nil))))
+      (let [dis-attrs (store/part-attrs tb :button {:id :a :disabled? true} nil)
+            skip-attrs (store/part-attrs tb :button {:id :b :disabled? true :focusable-when-disabled? false} nil)]
+        (is (= "true" (:aria-disabled dis-attrs)))
+        (is (nil? (:disabled dis-attrs)))
+        (is (true? (:disabled skip-attrs))))
+      (store/destroy-instance! tb))))

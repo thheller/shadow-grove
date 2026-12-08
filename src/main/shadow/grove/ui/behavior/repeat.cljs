@@ -9,7 +9,163 @@
    - Keyboard / assistive clicks (`detail === 0`) step once and commit without double-stepping
      normal pointer clicks or touch taps."
   (:require
+    [shadow.grove.ui.behavior.pointer :as pointer]
     [shadow.grove.ui.dom :as dom]))
+
+(defn bind-hold!
+  "Binds press-and-hold interaction to `el` (ported from `@ui-sdk/core` `direct-manipulation/hold.ts`).
+   Sets `--hold-delay`, `data-holding` while pressed, and `data-held` once `delay-ms` elapses.
+   Works with mouse, touch, pen, and keyboard (`:keys`, default `[\" \" \"Enter\"]`).
+   Options:
+     :delay-ms  - hold duration before firing `:on-hold` (default 500)
+     :repeat-ms - optional repeat interval after first hold (default nil = fire once)
+     :tolerance - pointer movement in px before canceling hold (default 10; use `js/Infinity` to disable)
+     :keys      - seq of key strings that trigger hold (default `[\" \" \"Enter\"]`)
+     :disabled? - (fn [] bool)
+     :on-press  - (fn [{:keys [event input]}]) returning false refuses the press
+     :on-hold   - (fn [{:keys [event input count]}]) returning false stops repeating
+     :on-end    - (fn [{:keys [event input held? canceled?]}])"
+  [^js el {:keys [delay-ms repeat-ms tolerance keys disabled? on-press on-hold on-end]}]
+  (let [^js doc (or (.-ownerDocument el) js/document)
+        ^js view (or (.-defaultView doc) js/window)
+        delay (if (and (number? delay-ms) (>= delay-ms 0)) delay-ms 500)
+        tol (if (number? tolerance) tolerance 10)
+        key-set (if (some? keys) (set keys) #{" " "Enter"})
+        is-disabled? (or disabled? (constantly false))
+        press (volatile! nil)
+        swallow-key! (fn [k]
+                       (let [cs (volatile! [])
+                             clear! (fn []
+                                      (doseq [c @cs] (when c (c)))
+                                      (vreset! cs []))]
+                         (vreset! cs
+                           [(dom/on el "keydown" (fn [^js d] (when (= (.-key d) k) (.preventDefault d))) nil)
+                            (dom/on el "keyup" (fn [^js u]
+                                                 (when (= (.-key u) k)
+                                                   (.preventDefault u)
+                                                   (clear!)))
+                              nil)
+                            (dom/on el "blur" (fn [_] (clear!)) nil)])))
+        stop! (fn []
+                (when-let [cur @press]
+                  (vreset! press nil)
+                  (.clearTimeout view (:timer cur))
+                  (when-let [un (:unlisten cur)] (un))
+                  (.removeAttribute el "data-holding")
+                  (.removeAttribute el "data-held")
+                  cur))
+        end! (fn [^js ev canceled?]
+               (when-let [cur (stop!)]
+                 (let [{:keys [input pid key held?]} cur]
+                   (when (and (some? pid) (or held? canceled?) (not= "pointercancel" (.-type ev)))
+                     (let [released? (= "pointerup" (.-type ev))]
+                       (pointer/swallow-next-click! doc (not released?) (when-not released? pid))))
+                   (when (and (some? key) canceled? (identical? (.-activeElement doc) el))
+                     (swallow-key! key))
+                   (when on-end
+                     (on-end {:event ev :input input :held? held? :canceled? (boolean canceled?)}))
+                   (when (and (some? key) (not held?) (not canceled?))
+                     (dom/synthesize-key-click! el)))))
+        cancels (fn []
+                  [(dom/on doc "keydown"
+                     (fn [^js e]
+                       (when (= "Escape" (.-key e))
+                         (.preventDefault e)
+                         (.stopPropagation e)
+                         (end! e true)))
+                     true)
+                   (dom/on el "blur" (fn [^js b] (end! b true)) nil)
+                   (dom/on view "blur" (fn [^js b] (end! b true)) nil)])
+        start! (fn [details extra listen-fn]
+                 (if (or @press (is-disabled?) (and on-press (false? (on-press details))))
+                   false
+                   (let [cnt (volatile! 0)
+                         entry-ref (volatile! nil)
+                         tick (fn tick []
+                                (let [cur @press]
+                                  (when (and cur (identical? cur @entry-ref) (not (is-disabled?)))
+                                    (let [updated (assoc cur :held? true)]
+                                      (vreset! entry-ref updated)
+                                      (vreset! press updated))
+                                    (.setAttribute el "data-held" "")
+                                    (let [next-c (vswap! cnt inc)
+                                          keep-going? (not (false? (when on-hold (on-hold (assoc details :count next-c)))))]
+                                      (when (and keep-going? repeat-ms (pos? repeat-ms) (identical? @press @entry-ref))
+                                        (let [t (.setTimeout view tick repeat-ms)
+                                              u (assoc @entry-ref :timer t)]
+                                          (vreset! entry-ref u)
+                                          (vreset! press u)))))))
+                         ls (listen-fn)
+                         t (.setTimeout view tick delay)
+                         entry (merge {:input (:input details)
+                                       :held? false
+                                       :timer t
+                                       :unlisten (fn [] (doseq [u ls] (when u (u))))}
+                                      extra)]
+                     (vreset! entry-ref entry)
+                     (vreset! press entry)
+                     (.setAttribute el "data-holding" "")
+                     true)))
+        off-pd (dom/on el "pointerdown"
+                 (fn [^js e]
+                   (let [secondary? (and (false? (.-isPrimary e)) (not= "mouse" (.-pointerType e)))]
+                     (when (and (= 0 (.-button e))
+                                (not secondary?)
+                                (not (.-defaultPrevented e)))
+                       (let [input (if (seq (.-pointerType e)) (.-pointerType e) "mouse")
+                             pid (.-pointerId e)
+                             sx (.-clientX e)
+                             sy (.-clientY e)
+                             ours? (fn [^js m] (= (.-pointerId m) pid))]
+                         (start! {:event e :input input} {:pid pid}
+                           (fn []
+                             (into
+                               [(dom/on doc "pointermove"
+                                  (fn [^js m]
+                                    (when (ours? m)
+                                      (if (and (= "mouse" (.-pointerType m)) (zero? (.-buttons m)))
+                                        (end! m false)
+                                        (when (and (not (:held? @press))
+                                                   (> (js/Math.hypot (- (.-clientX m) sx) (- (.-clientY m) sy)) tol))
+                                          (end! m true)))))
+                                  nil)
+                                (dom/on doc "pointerup" (fn [^js u] (when (ours? u) (end! u false))) nil)
+                                (dom/on doc "pointercancel" (fn [^js c] (when (ours? c) (end! c true))) nil)
+                                (dom/on doc "contextmenu" (fn [^js m] (when (not= "mouse" input) (.preventDefault m))) nil)]
+                               (cancels))))))))
+                 nil)
+        off-kd (dom/on el "keydown"
+                 (fn [^js e]
+                   (when (and (identical? (.-target e) el)
+                              (contains? key-set (.-key e)))
+                     (if (= "keyboard" (:input @press))
+                       (.preventDefault e)
+                       (when-not (or (.-repeat e)
+                                     (.-defaultPrevented e)
+                                     (.-altKey e)
+                                     (.-ctrlKey e)
+                                     (.-metaKey e))
+                         (let [k (.-key e)]
+                           (when (start! {:event e :input "keyboard"} {:key k}
+                                   (fn []
+                                     (into
+                                       [(dom/on el "keyup"
+                                          (fn [^js u]
+                                            (when (= (.-key u) k)
+                                              (.preventDefault u)
+                                              (end! u false)))
+                                          nil)]
+                                       (cancels))))
+                             (.preventDefault e)))))))
+                 nil)]
+    (.. el -style (setProperty "--hold-delay" (str delay "ms")))
+    (.. el -style (setProperty "-webkit-touch-callout" "none"))
+    (fn []
+      (stop!)
+      (when off-pd (off-pd))
+      (when off-kd (off-kd))
+      (.. el -style (removeProperty "--hold-delay"))
+      (.. el -style (removeProperty "-webkit-touch-callout")))))
 
 (defn point-in-rect? [x y ^js rect]
   (and rect

@@ -655,3 +655,207 @@
   "Removes `channel` from `el`, restoring attributes and inline styles from remaining channels or author baselines."
   [^js el channel]
   (apply-channel! el {} channel true))
+
+;; ============================================================================
+;; 5. ARIA Live Announcements (`foundation/platform/announce`)
+;; ============================================================================
+
+(defonce announcer-regions (js/WeakMap.))
+(defonce custom-announcer (volatile! nil))
+(defonce announcer-timers (volatile! {}))
+
+(defn set-announcer!
+  "Overrides the live-region announcer with `(fn [text priority])` (useful in tests).
+   Pass `nil` to restore the default DOM live-region announcer."
+  [f]
+  (vreset! custom-announcer f))
+
+(defn ensure-live-region! [^js doc priority]
+  (let [prio-str (if (= priority :assertive) "assertive" "polite")
+        found (or (.get announcer-regions doc)
+                  (let [m #js {}]
+                    (.set announcer-regions doc m)
+                    m))
+        ^js existing (aget found prio-str)]
+    (if (and existing (.-isConnected existing))
+      existing
+      (let [^js region (.createElement doc "div")]
+        (.setAttribute region "role" (if (= prio-str "assertive") "alert" "status"))
+        (.setAttribute region "aria-live" prio-str)
+        (.setAttribute region "aria-atomic" "true")
+        (.setAttribute region "data-ui-sdk-announcer" (if (= prio-str "assertive") "assertive" ""))
+        (set! (.. region -style -cssText)
+          "position:fixed;width:1px;height:1px;margin:-1px;padding:0;border:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap")
+        (.append (.-body doc) region)
+        (aset found prio-str region)
+        region))))
+
+(defn prepare-announcements!
+  "Eagerly creates polite and assertive screen-reader live regions in `doc`."
+  ([^js doc]
+   (when (and (nil? @custom-announcer) doc (.-body doc))
+     (ensure-live-region! doc :polite)
+     (ensure-live-region! doc :assertive))))
+
+(defn announce!
+  "Announces `text` to assistive technology via a shared polite or assertive live region."
+  ([text] (announce! text {}))
+  ([text {:keys [priority doc] :or {priority :polite}}]
+   (when (and (string? text) (seq text))
+     (if-let [f @custom-announcer]
+       (f text priority)
+       (let [^js d (or doc (when (exists? js/document) js/document))]
+         (when (and d (.-body d))
+           (let [^js region (ensure-live-region! d priority)
+                 prio-kw (if (= priority :assertive) :assertive :polite)]
+             (set! (.-textContent region) "")
+             (when-let [t (get @announcer-timers prio-kw)]
+               (js/clearTimeout t))
+             (vswap! announcer-timers assoc prio-kw
+               (js/setTimeout
+                 (fn []
+                   (vswap! announcer-timers dissoc prio-kw)
+                   (set! (.-textContent region) text))
+                 100)))))))))
+
+;; ============================================================================
+;; 6. Button Element & Fieldset-Disabled Helpers (`foundation/platform/button`, `forms/form`)
+;; ============================================================================
+
+(defn button-element
+  "Classifies a bound button element as `:button`, `:link`, or `:other`."
+  [^js el]
+  (cond
+    (nil? el) :unknown
+    (= "BUTTON" (.-tagName el)) :button
+    (and (fn? (.-matches el)) (.matches el "a[href]")) :link
+    :else :other))
+
+(defn button-element-attrs
+  "Returns native/ARIA attributes for a button primitive or toolbar button given `el-kind`
+   (:button, :link, :other, :unknown) and `{:type :disabled? :focusable? :tabindex}`."
+  [el-kind {:keys [type disabled? focusable? tabindex] :or {type "button"}}]
+  (let [native? (= el-kind :button)
+        unknown? (= el-kind :unknown)
+        may-be-native? (or native? unknown?)
+        unfocusable? (and (boolean disabled?) (not (boolean focusable?)))
+        leaves-tab-order? (and unfocusable? (not may-be-native?))
+        default-tabindex (cond
+                           leaves-tab-order? "-1"
+                           (= el-kind :other) "0"
+                           :else nil)]
+    {:type (when may-be-native? type)
+     :disabled (when (and may-be-native? unfocusable?) true)
+     :aria-disabled (when (and disabled? (or unknown? (not (and native? unfocusable?)))) "true")
+     :tabindex (if (some? tabindex) tabindex default-tabindex)}))
+
+(defn synthesize-key-click! [^js el]
+  (when el
+    (if (fn? (.-click el))
+      (.click el)
+      (.dispatchEvent el (js/MouseEvent. "click" #js {:bubbles true :cancelable true})))))
+
+(defn button-keydown!
+  "Synthesizes click on Enter and prevents Space scroll for non-native `:other` button elements."
+  [^js event ^js el]
+  (when (and el (identical? (.-target event) el) (= :other (button-element el)))
+    (case (.-key event)
+      "Enter"
+      (do
+        (.preventDefault event)
+        (when-not (.-repeat event)
+          (synthesize-key-click! el)))
+
+      " "
+      (.preventDefault event)
+
+      nil)))
+
+(defn button-keyup!
+  "Synthesizes click on Space release for non-native `:other` button elements."
+  [^js event ^js el]
+  (when (and el
+             (identical? (.-target event) el)
+             (= " " (.-key event))
+             (= :other (button-element el)))
+    (synthesize-key-click! el)))
+
+(defn opens-elsewhere?
+  "True when a click on an `a[href]` intends to open in a new tab/window or download."
+  [^js event ^js el]
+  (boolean
+    (and event el
+         (instance? js/MouseEvent event)
+         (fn? (.-matches el))
+         (.matches el "a[href]")
+         (let [target (.getAttribute el "target")]
+           (or (.-metaKey event)
+               (.-ctrlKey event)
+               (.-shiftKey event)
+               (.-altKey event)
+               (not= 0 (.-button event))
+               (.hasAttribute el "download")
+               (and (seq target) (not= target "_self")))))))
+
+(defn fieldset-disabled?
+  "True when `el` sits inside a disabled `<fieldset>` (and not inside its direct `<legend>`)."
+  [^js el]
+  (boolean
+    (when (and el (exists? js/HTMLFieldSetElement))
+      (loop [^js node (.-parentElement el)]
+        (when node
+          (if (and (instance? js/HTMLFieldSetElement node)
+                   (.-disabled node)
+                   (let [^js legend (.querySelector node ":scope > legend")]
+                     (not (and legend (.contains legend el)))))
+            true
+            (recur (.-parentElement node))))))))
+
+(defn watch-form-disabled!
+  "Watches ancestor `<fieldset disabled>` elements around `el` and writes `:form-disabled?` to `store`.
+   Returns a cleanup function."
+  [^js el store]
+  (if (or (nil? el) (not (exists? js/HTMLFieldSetElement)))
+    (fn [])
+    (let [active? (volatile! true)
+          prev (volatile! ::unset)
+          obs-ref (volatile! nil)
+          check! (fn check! []
+                   (when @active?
+                     (let [[last-fs disabled?]
+                           (loop [^js node (.-parentElement el)
+                                  last-fs nil
+                                  dis? false]
+                             (if-not node
+                               [last-fs dis?]
+                               (if (instance? js/HTMLFieldSetElement node)
+                                 (let [next-dis? (or dis?
+                                                     (and (boolean (.-disabled node))
+                                                          (let [^js legend (.querySelector node ":scope > legend")]
+                                                            (not (and legend (.contains legend el))))))]
+                                   (recur (.-parentElement node) node next-dis?))
+                                 (recur (.-parentElement node) last-fs dis?))))]
+                       (if (and last-fs (exists? js/MutationObserver))
+                         (let [^js obs (or @obs-ref
+                                           (let [o (js/MutationObserver. (fn [_] (check!)))]
+                                             (vreset! obs-ref o)
+                                             o))]
+                           (.disconnect obs)
+                           (loop [^js node (.-parentElement el)]
+                             (when node
+                               (.observe obs node #js {:childList true :attributeFilter #js ["disabled"]})
+                               (when-not (identical? node last-fs)
+                                 (recur (.-parentElement node))))))
+                         (when-let [^js obs @obs-ref]
+                           (.disconnect obs)))
+                       (when (not= disabled? @prev)
+                         (vreset! prev disabled?)
+                         (store/store-set! store {:form-disabled? disabled?})))))]
+      (if (.-isConnected el)
+        (check!)
+        (js/queueMicrotask check!))
+      (fn []
+        (vreset! active? false)
+        (when-let [^js obs @obs-ref]
+          (.disconnect obs)
+          (vreset! obs-ref nil))))))

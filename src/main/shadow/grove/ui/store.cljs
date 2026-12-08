@@ -749,10 +749,14 @@
                                   (some (fn [p] (when (= slot-kw (:slot p)) (:el p))) (vals parts)))
                                  ([slot-kw part-key]
                                   (:el (get parts [slot-kw part-key]))))
-                      :props (fn [slot-kw]
-                               (or (:props (get parts [slot-kw :default]))
-                                   (some (fn [p] (when (= slot-kw (:slot p)) (:props p))) (vals parts))
-                                   {}))
+                      :props (fn
+                               ([slot-kw]
+                                (or (:props (get parts [slot-kw :default]))
+                                    (some (fn [p] (when (= slot-kw (:slot p)) (:props p))) (vals parts))
+                                    {}))
+                               ([slot-kw part-key]
+                                (or (:props (get parts [slot-kw part-key]))
+                                    {})))
                       :destroying? (fn [] destroying?)
                       :emit-event emit-event
                       :swap-cancel! (fn [next-cancel]
