@@ -1,10 +1,28 @@
 (ns shadow.grove.ui.behavior.popup
-  "Composable popup behavior (see doc/ui-sdk.md).
-   Ported from `@ui-sdk/core` `foundation/popups/{popup,presets}`.
-   Stitches together Top Layer (`popover=\"manual\"`), overlay layer stack, modal `inert` & scroll lock,
-   anchor positioning, enter/exit WAAPI transitions, smart initial focus, modal Tab focus trap,
+  "Composable popup behavior stitching Top Layer (`popover=\"manual\"`), layer stack,
+   modal `inert` & scroll lock, anchor positioning, enter/exit transitions, focus trap,
    return focus chain, and multi-trigger payload handoff.
-   Powers Popover, Dialog, Alert Dialog, Drawer, Select, Combobox, and Tooltip."
+
+   Factory, State & Slot Builders (`p/IOverlay`, `p/IPopupController`):
+   - `popup-state` [opts], `popup-sync` [state opts], `popup-presets`
+     (`:popover :dialog :alert-dialog :drawer :select :combobox :tooltip`).
+   - `(create-popup ctx opts)` -> `PopupController` (`p/IOverlay` `-open?`, `-open!`,
+     `-close!`, `-toggle!`; `p/IPopupController`):
+       :preset, :trigger-slot (:trigger), :content-slot (:content),
+       :backdrop-slot (:backdrop), :arrow-slot (:arrow), :contains?, :on-open-change,
+       :on-show, plus `placement-option-keys` (`:side :align :side-offset ...`).
+   - Slots: `popup-trigger-slot`, `popup-content-slot`, `popup-arrow-slot`,
+     `popup-backdrop-slot`, `popup-title-slot`, `popup-description-slot`, `popup-close-slot`.
+
+   Usage:
+     (store/define-primitive
+       {:name :popover :controlled #{:open? :payload}
+        :state popup/popup-state :sync popup/popup-sync
+        :api (fn [ctx] (popup/create-popup ctx {:preset :popover}))
+        :slots {:trigger (popup/popup-trigger-slot {:haspopup \"dialog\"})
+                :content (popup/popup-content-slot {:role \"dialog\" :modal-attr? false})
+                :arrow (popup/popup-arrow-slot)
+                :close (popup/popup-close-slot)}})"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.behavior.layers :as layers]

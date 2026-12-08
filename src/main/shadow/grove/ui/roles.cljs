@@ -1,6 +1,8 @@
 (ns shadow.grove.ui.roles
   "WAI-ARIA role ontology and dev-time invariant checking for UI primitives.
-   Ported and adapted from `@ui-sdk/core`'s `kernel/roles.ts` for ClojureScript."
+   Validates static slot contracts via `check-slot-definition` (role names, `:focus`,
+   `:press`, `:keys`) and rendered static + live attributes via `check-slot-attrs`
+   (required ARIA states and role-restricted attribute support)."
   (:require
     [clojure.set :as set]))
 

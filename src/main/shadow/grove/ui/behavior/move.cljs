@@ -1,6 +1,24 @@
 (ns shadow.grove.ui.behavior.move
-  "Free-position 2D drag and Alt+Arrow nudge behavior for canvas items/nodes.
-   Ported from `@ui-sdk/core` `foundation/direct-manipulation/move.ts`."
+  "Free-position 2D drag and Alt+Arrow nudge behavior for canvas items and nodes.
+
+   Factory & helpers (`MoveBehavior`):
+   - `(create-move ctx opts)`:
+       :key             - state key holding `{item-key -> {:x :y}}` (default :positions)
+       :draft           - live state key for `{:keys [...] :dx :dy ...}` (default :move-draft)
+       :set             - (fn [next-positions details] bool)
+       :step / :large-step / :scale / :bounds / :snap / :group / :disabled? / :label / :message
+       :on-draft-change - optional (fn [draft {:keys [event]}])
+   - `move-by!` ([m ks dx dy] / [m ks dx dy details]), `move-to!` ([m k pt] / [m k pt details]),
+     `move-keydown!` [m ev k], `move-pointerdown!` [m ev k el],
+     `move-dragging?` [m state k], `move-style` [m state k], `move-message`.
+
+   Usage:
+     (store/define-primitive
+       {:name :canvas :live #{:move-draft} :state (fn [_] {:positions {} :move-draft nil})
+        :api (fn [ctx] (move/create-move ctx {:set (fn [v d] ((:change ctx) :positions v d))}))
+        :slots {:item {:style (fn [st {:keys [api key]}] (move/move-style api st key))
+                       :on {:pointerdown (fn [e {:keys [api key el]}] (move/move-pointerdown! api e key el))
+                            :keydown (fn [e {:keys [api key]}] (move/move-keydown! api e key))}}}})"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.behavior.pointer :as pointer]

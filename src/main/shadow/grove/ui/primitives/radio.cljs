@@ -1,8 +1,41 @@
 (ns shadow.grove.ui.primitives.radio
-  "Accessible Radio Group (`role=\"radiogroup\"` / `role=\"radio\"`) primitive.
-   Composes roving tabindex focus, ArrowDown/Up/Left/Right selection with wrapping,
-   `:read-only?` / `:disabled?` / `:required?` guards, WAAPI `:indicator` transitions,
-   and O(1) `:selects` updates."
+  "Accessible radio group primitive (`role=\"radiogroup\"` / `role=\"radio\"`) with roving focus,
+   4-way arrow-key selection, hidden radio inputs, and animated selection indicators.
+
+   Exports:
+   - `primitive` — `define-primitive` spec (`::radio`, controlled `#{:value}`, live `#{:stop}`).
+
+   Options:
+   - Static (`ui/use`): `:default-value` (nil), `:loop?` (`true`), `:on-value-change`,
+     `:on-value-commit`.
+   - Synced (`ui/sync!`): `:value` (controlled), `:orientation` (`:vertical`),
+     `:disabled?` (`false`), `:read-only?` (`false`), `:required?` (`false`), `:name`, `:form`.
+
+   Slots & Props:
+   - `:group` — container (`role=\"radiogroup\"`, `aria-orientation`, `aria-readonly`,
+     `aria-required`, `data-orientation`, `data-readonly`, `data-required`, `data-disabled`).
+   - `:item` (`{:value k :disabled? bool}`) — radio button (`role=\"radio\"`, roving `tabindex`,
+     `aria-checked`, `data-selected`, `data-checked`/`data-unchecked`, `data-disabled`,
+     `data-readonly`, `data-required`).
+   - `:indicator` (`{:value k :keep-mounted? bool}`, mount via `ui/when-present`) — WAAPI
+     enter/exit indicator (`aria-hidden=\"true\"`, `data-checked`/`data-unchecked`, `data-disabled`).
+   - `:input` (`{:value k :disabled? bool}`) — hidden native `<input type=\"radio\">`.
+   - CSS custom vars: none.
+
+   Events:
+   - `::value-change` (`:on-value-change`) and `::value-commit` (`:on-value-commit`), payload
+     `{:value :reason :source}` (change cancelable via `(ui/cancel! ctrl)`).
+
+   Example:
+     (defc size-radio []
+       (ref rad (ui/use radio/primitive {:default-value :m :name \"size\"}))
+       (render
+         (<< [:div {:ui/part [rad :group]}
+              (for [k [:s :m :l]]
+                [:button {:ui/part [rad :item {:value k}]}
+                 (ui/when-present [rad :indicator {:value k}]
+                   (<< [:span {:ui/part [rad :indicator {:value k}]} \"*\"]))
+                 (name k)])])))"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.behavior.layers :as layers]

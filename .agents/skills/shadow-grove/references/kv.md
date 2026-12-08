@@ -34,13 +34,13 @@ Register KV tables on the runtime during app `init`:
 
 - `(sg/kv-lookup :ui :active-tab)` — subscribes the `bind` slot to that exact key path.
 - `(sg/kv-lookup :items id)` — subscribes to the entity map for `id`.
-- `(sg/kv-lookup :items id :label)` — subscribes to a specific attribute on the entity.
+- `(sg/kv-lookup :items id :label)` — equivalent to `(get-in (sg/kv-lookup :items id) [:label])`.
 - `(sg/kv-lookups :items ids)` — subscribes to a map of `{id -> entity}` for a sequence of IDs.
 - For derived queries across multiple tables/keys, use `(sg/query ?my-query arg)` where `(defn ?my-query [env arg] (get-in env [:items arg]))`.
 
 ## Transactions (`deftx`) & Side Effects (`fx`)
 
-`deftx` defines a pure transaction event constructor + handler:
+`deftx` defines a pure transaction event constructor + handler (use `deftx` for global/KV state transitions; use component `(event ...)` for local UI/primitive coordination that may call `(sg/run-tx env ...)` or `(ui/cancel! ctrl)`):
 
 ```clojure
 (deftx rename-item! [id new-label]

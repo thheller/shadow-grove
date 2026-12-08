@@ -1,7 +1,26 @@
 (ns shadow.grove.ui.behavior.stick-to-bottom
-  "Auto-following scroll container for streaming chats and logs: follows new output at the bottom,
-   preserves reading position when scrolled up, tracks `:unseen?`, and supports top-prepends.
-   Ported from `@ui-sdk/core` `foundation/lists/stick-to-bottom.ts`."
+  "Auto-following scroll container for streaming chats and logs: tracks bottom follow state,
+   preserves reading position via row pinning when scrolled up, tracks `:unseen?`, and
+   anchors top-prepends.
+
+   Public API:
+     (create-stick-to-bottom & [{:keys [initial? threshold on-change]}]) -> StickToBottom
+       :initial?  - start following bottom (default true)
+       :threshold - px from bottom considered at-bottom (default 24)
+       :on-change - (fn [{:keys [following? at-bottom? unseen?]}])
+     (stick-state s) -> {:following? bool :at-bottom? bool :unseen? bool}
+     (stick-subscribe s listener) -> unsub-fn
+     (stick-connect s el) -> disconnect-fn
+     (stick-scroll-to-bottom! s & [{:keys [behavior]}])
+     (stick-release! s) (stick-prepend! s)
+
+   Usage in `store/define-primitive` (or standalone):
+     :api (fn [ctx]
+               (stick/create-stick-to-bottom
+                 {:on-change #(store/store-set! (:store ctx) %)}))
+     :slots {:viewport {:bind (fn [el {:keys [api]}] (stick/stick-connect api el))}
+             :jump-btn {:press (fn [{:keys [api]} _]
+                                 (stick/stick-scroll-to-bottom! api {:behavior :smooth}))}}"
   (:require
     [shadow.cljs.modern :as modern]))
 

@@ -1,19 +1,29 @@
 (ns shadow.grove.ui.behavior.repeat
-  "Press-and-hold auto-repeat behavior for steppers (see doc/ui-sdk.md).
-   Ported from `@ui-sdk/core` `foundation/direct-manipulation/{hold,repeat}`.
-   - Mouse primary press steps immediately, captures pointer, and repeats after `delay-ms`
-     every `interval-ms`.
-   - Touch/pen press defers stepping until hold (`delay-ms`) or tap release (`pointerup`)
-     without calling `preventDefault()` on `pointerdown`, canceling silently on touch scroll
-     (`> touch-slop` px) or `pointercancel` before any step.
-   - Keyboard / assistive clicks (`detail === 0`) step once and commit without double-stepping
-     normal pointer clicks or touch taps."
+  "Press-and-hold and auto-repeat behaviors for buttons, steppers, and long-press actions.
+   Mouse press steps immediately and repeats; touch/pen defers stepping until hold or tap
+   release so scrolling stays intact; keyboard/assistive clicks (`detail === 0`) step once.
+
+   Public API:
+     (bind-hold! el {:keys [delay-ms repeat-ms tolerance keys disabled? on-press on-hold on-end]})
+       delay-ms 500, repeat-ms nil (single hold), tolerance 10px, keys #{\" \" \"Enter\"}
+     (bind-repeat! el {:keys [disabled? on-step on-done delay-ms interval-ms touch-slop]})
+       delay-ms 400, interval-ms 75, touch-slop 10px
+     (point-in-rect? x y rect) -> bool
+
+   Usage in `store/define-primitive`:
+     :slots
+     {:increment
+      {:bind (fn [el {:keys [api]}]
+               (repeat/bind-repeat! el
+                 {:disabled? #(:disabled? (store/store-get (:store api)))
+                  :on-step (fn [ev] (.step! api 1 ev))
+                  :on-done (fn [ev] (.commit! api ev))}))}}"
   (:require
     [shadow.grove.ui.behavior.pointer :as pointer]
     [shadow.grove.ui.dom :as dom]))
 
 (defn bind-hold!
-  "Binds press-and-hold interaction to `el` (ported from `@ui-sdk/core` `direct-manipulation/hold.ts`).
+  "Binds press-and-hold interaction to `el`.
    Sets `--hold-delay`, `data-holding` while pressed, and `data-held` once `delay-ms` elapses.
    Works with mouse, touch, pen, and keyboard (`:keys`, default `[\" \" \"Enter\"]`).
    Options:

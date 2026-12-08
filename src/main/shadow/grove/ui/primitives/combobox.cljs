@@ -1,9 +1,54 @@
 (ns shadow.grove.ui.primitives.combobox
-  "Accessible Combobox primitive (`role=\"combobox\"` / `role=\"listbox\"` / `role=\"option\"`).
-   Supports both anchored Top-Layer popup mode and `:inline? true` mode (e.g. inside Dialogs),
-   single and multi-select, `:filter` (`:contains` | `:starts-with` | `:fuzzy` | `:none` | fn),
-   `:auto-highlight?` (`false` | `true` | `:always` | `:selected`) with microtask re-settling
-   on dynamic option mount/unmount, `:create` option, `:empty`, `:clear`, and `:allow-custom-value?`."
+  "Accessible Combobox primitive (`role=\"combobox\"` / `role=\"listbox\"` / `role=\"option\"`)
+   with single/multi-select, query filtering, inline or anchored Top-Layer popup, and `:create`.
+
+   Exports: `primitive` (`::combobox`), `create-key` (`::combobox/create`).
+
+   Options:
+   - Static (`ui/use`): `:id`, `:default-open?` (`false`, or `true` when `:inline?`),
+     `:default-value` (`nil` or `[]`), `:default-query`, `:default-payload`, `:initial-focus`,
+     `:final-focus` (`:trigger`), `:outside-press`, `:modal?`, `:trap-focus?`, `:positioned?`,
+     `:on-open-change`, `:on-value-change`, `:on-value-commit`, `:on-query-change`, `:on-create`,
+     `:on-dismiss-attempt`.
+   - Synced (`ui/sync!`): `:open?`, `:value`, `:query` (controlled), `:inline?` (`false`),
+     `:multiple?` (`false`), `:filter` (`:contains` | `:starts-with` | `:fuzzy` | `:none` | fn),
+     `:auto-highlight?` (`false` | `true` | `:always` | `:selected`), `:disabled?`, `:read-only?`,
+     `:required?` (`false`), `:loop?` (`true`), `:items`, `:item-to-label`, `:allow-custom-value?`,
+     `:allow-create?` (`true`), `:keep-query?`, `:anchor`, `:side` (`:bottom`), `:align` (`:start`),
+     `:side-offset`, `:align-offset`, `:collision-padding`, `:arrow-padding`,
+     `:close-on-anchor-hidden?` (`true`), `:dismissible?` (`true`).
+
+   Slots & Props:
+   - `:root` (`data-open`/`data-closed`, `data-disabled`, `data-inline`), `:label` (`:for` -> `:input`).
+   - `:input` (`role=\"combobox\"`, `aria-autocomplete=\"list\"`, `aria-expanded`, `aria-controls`,
+     `aria-activedescendant`, `data-open`/`data-closed`, `data-disabled`), `:trigger`.
+   - `:content` (`ui/when-present`, props `:keep-mounted?`, `:anchor`, `:side`, `:align`, `:side-offset`,
+     `:align-offset`, `:collision-padding`, `:arrow-padding`) — `data-open`/`data-closed`, `data-side`,
+     `data-align`, `data-starting-style`/`data-ending-style`; `--available-width`, `--available-height`,
+     `--anchor-width`, `--anchor-height`, `--transform-origin`, `--arrow-offset`.
+   - `:list` (`role=\"listbox\"`, `aria-multiselectable`), `:item` (keyed `:value`/`:id`/`:index`, props
+     `:label`, `:disabled?`; `role=\"option\"`, `aria-selected`, `hidden`, `data-selected`,
+     `data-highlighted`, `data-disabled`), `:create` (`ui/when-present`, props `:min-length`,
+     `:allow-create?`, `:on-create`, `:keep-mounted?`), `:empty` (`ui/when-present`),
+     `:clear` (`ui/when-present`), `:arrow` (`data-side`, `data-align`, `--arrow-offset`).
+
+   Events: `::combobox/value-change`, `::combobox/query-change`, `::combobox/open-change`,
+   `::combobox/value-commit` (`{:value :reason :source}`), `::combobox/create`
+   (`{:query :value :reason :source}`), `::combobox/dismiss-attempt` (`{:reason}`).
+
+   Example:
+   ```clojure
+   (defc fruit-picker [value]
+     (ref cb (ui/use combobox/primitive {}))
+     (hook (ui/sync! cb {:value value}))
+     (render
+       (<< [:div {:ui/part [cb :root]}
+            [:input {:ui/part [cb :input]}]
+            (ui/when-present [cb :content]
+              (<< [:div {:ui/part [cb :content]}
+                   [:ul {:ui/part [cb :list]}
+                    [:li {:ui/part [cb :item {:value :apple :label \"Apple\"}]} \"Apple\"]]]))])))
+   ```"
   (:require
     [clojure.string :as str]
     [shadow.cljs.modern :as modern]

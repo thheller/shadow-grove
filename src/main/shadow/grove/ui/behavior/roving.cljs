@@ -1,7 +1,24 @@
 (ns shadow.grove.ui.behavior.roving
-  "Composable roving-tabindex focus and sliding active indicator behaviors (see doc/ui-sdk.md).
-   Ported from `@ui-sdk/core` `foundation/{focus/roving,motion/indicator}`.
-   Used by Segmented Control, Tabs, Radio Group, Toolbar, and Preset Strips."
+  "Roving-tabindex focus management and sliding active indicator tracking for composite widgets
+   (Tabs, Segmented Control, Radio Group, Toolbar).
+
+   Public API:
+     (create-roving-focus ctx opts) -> RovingFocus (implements `p/IRoving`)
+       opts: :slot, :key (:stop), :orientation (constantly :horizontal), :loop? (constantly true),
+             :remember? (false), :disabled?, :focusable?, :preferred?, :move
+     Protocol methods (`shadow.grove.ui.protocols`):
+       (p/-roving-items r) (p/-roving-check! r) (p/-roving-tab-index r state part)
+       (p/-roving-focus! r item-key) (p/-roving-keydown r event el) (p/-roving-bind r el part)
+     (bind-indicator! el {:keys [list-el active-el subscribe-fn prefix]}) ; prefix \"--indicator-\"
+     (direction-between from-rect to-rect orientation) (measure-relative-box item-el list-el)
+
+   Usage in `store/define-primitive`:
+     :live #{:stop}
+     :api (fn [ctx] (roving/create-roving-focus ctx {:slot :item :key :stop}))
+     :slots
+     {:item {:live (fn [st {:keys [api] :as part}] {:tabindex (p/-roving-tab-index api st part)})
+             :on {:keydown (fn [ev {:keys [api el]}] (p/-roving-keydown api ev el))}
+             :bind (fn [el {:keys [api] :as part}] (p/-roving-bind api el part))}}"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.dom :as dom]

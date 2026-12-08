@@ -1,10 +1,17 @@
 (ns shadow.grove.ui.dom
-  "Browser DOM utilities for UI behaviors (see doc/ui-sdk.md).
-   Ported from `@ui-sdk/core` `foundation/kernel/{modality,input-source,elements,order,events,inline-style}`:
-   - Event listener helpers, IME/RTL/Top-Layer/visibility/tabbable queries
-   - Global capture-phase input modality tracker (:keyboard/:mouse/:touch/:pen/:virtual/:programmatic)
-   - Multi-channel DOM attribute & inline-style-property patcher preserving author attributes & Shadow-CSS classes
-   - Static `@layer ui-sdk` reset included via `:shadow.css/include [\"shadow/grove/ui/base.css\"]`."
+  "Browser DOM utilities for `shadow.grove.ui` behaviors.
+   Static `@layer ui-sdk` reset is included via `:shadow.css/include [\"shadow/grove/ui/base.css\"]`.
+
+   Public helpers:
+   - Events & environment: `on`, `is-composing?`, `is-rtl?`, `supports-top-layer?`,
+     `active-element`, `composed-contains?`, `el-rendered?`, `el-visible?`, `el-usable?`,
+     `tabbables`, `element-label`.
+   - Ordering & focus: `is-after?`, `in-document-order`, `elements-in-order`,
+     `track-input!`, `source-of`, `focus-from-keyboard?`, `move-focus!`, `restore-focus!`.
+   - Attribute patching: `apply-attrs!`, `release-attrs!`, `sync-author-owned-attrs!`.
+   - Live announcements: `set-announcer!`, `prepare-announcements!`, `announce!`.
+   - Button & form helpers: `button-element`, `button-element-attrs`, `button-keydown!`,
+     `button-keyup!`, `opens-elsewhere?`, `fieldset-disabled?`, `watch-form-disabled!`."
   {:shadow.css/include ["shadow/grove/ui/base.css"]}
   (:require
     [clojure.string :as str]
@@ -664,7 +671,7 @@
   (apply-channel! el {} channel true))
 
 ;; ============================================================================
-;; 5. ARIA Live Announcements (`foundation/platform/announce`)
+;; 5. ARIA Live Announcements
 ;; ============================================================================
 
 (defonce announcer-regions (js/WeakMap.))
@@ -726,7 +733,7 @@
                  100)))))))))
 
 ;; ============================================================================
-;; 6. Button Element & Fieldset-Disabled Helpers (`foundation/platform/button`, `forms/form`)
+;; 6. Button Element & Fieldset-Disabled Helpers
 ;; ============================================================================
 
 (defn button-element

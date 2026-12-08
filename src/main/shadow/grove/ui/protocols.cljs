@@ -1,9 +1,11 @@
 (ns shadow.grove.ui.protocols
-  "Core behavioral protocols for `shadow.grove.ui` (see doc/ui-sdk.md).
-   Replaces JS-style maps of closures with static protocol dispatch so imperative
-   operations (`ui/open!`, `ui/close!`, `ui/toggle!`, `ui/set-value!`, `ui/commit!`)
-   work uniformly across primitives, compile cleanly under Closure `:advanced` DCE,
-   and remain open to user-defined custom primitives.")
+  "Core behavioral protocols for `shadow.grove.ui`.
+   Provides static protocol dispatch across primitives and controllers so imperative
+   operations compile cleanly under Closure `:advanced` DCE and remain extensible:
+   - Handles & cancellation: `IPrimitiveHandle`, `ICancelable`
+   - High-level primitive controls: `IOverlay`, `IToggle`, `IValue`
+   - Behavior controllers: `IRoving`, `IRovingScope`, `IViewport`, `IArea`,
+     `IAsyncAction`, `IUndoStack`, `IListbox`, `ISelection`, `IPopupController`.")
 
 (defprotocol IPrimitiveHandle
   "Implemented by Grove ref handles and store instances to unwrap the underlying primitive instance."

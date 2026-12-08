@@ -1,8 +1,44 @@
 (ns shadow.grove.ui.primitives.checkbox
-  "Accessible tri-state Checkbox (`role=\"checkbox\"`) and Checkbox Group (`role=\"group\"`) primitives.
-   Supports `true | false | :indeterminate`, parent/child group synchronization,
-   `aria-controls` on parent checkboxes, WAAPI `:indicator` enter/exit animations,
-   and cancelable `:on-checked-change` / `:on-value-change`."
+  "Accessible tri-state Checkbox (`role=\"checkbox\"`) and Checkbox Group (`role=\"group\"`)
+   primitives with parent/child synchronization and WAAPI indicator transitions.
+
+   Exports: `primitive` (`::checkbox`), `group-primitive` (`::checkbox-group`), `group-checked`.
+
+   Options:
+   - `primitive` static (`ui/use`): `:id`, `:default-checked?` (`false` | `true` | `:indeterminate`),
+     `:on-checked-change`.
+   - `primitive` synced (`ui/sync!`): `:checked?` (controlled), `:group` (`group-primitive` handle),
+     `:parent?` (`false`), `:value` (`\"on\"`), `:disabled?` (`false`), `:read-only?` (`false`),
+     `:required?` (`false`), `:name`, `:form`.
+   - `group-primitive` static (`ui/use`): `:id`, `:default-value` (`[]`), `:on-value-change`,
+     `:on-value-commit`.
+   - `group-primitive` synced (`ui/sync!`): `:value` (controlled vector), `:all-values`,
+     `:disabled?` (`false`), `:read-only?` (`false`), `:required?` (`false`), `:name`, `:form`.
+
+   Slots & Props:
+   - `primitive`:
+     - `:root` — `role=\"checkbox\"`, `aria-checked`, `aria-controls` (live on `:parent?`),
+       `data-checked`/`data-unchecked`/`data-indeterminate`, `data-disabled`, `data-readonly`, `data-required`.
+     - `:indicator` (`ui/when-present`, part prop `:keep-mounted?`) — `aria-hidden=\"true\"`,
+       `data-checked`/`data-unchecked`/`data-indeterminate`, `data-disabled`,
+       `data-starting-style`/`data-ending-style`.
+     - `:input` — hidden `<input type=\"checkbox\">` synced for form submission.
+   - `group-primitive`: `:group` (`role=\"group\"`, `data-disabled`, `data-readonly`, `data-required`),
+     `:group-input` (hidden `<input type=\"checkbox\">`). No CSS custom vars.
+
+   Events: `::checkbox/checked-change` (`primitive`), `::checkbox/value-change` and
+   `::checkbox/value-commit` (`group-primitive`), all carrying `{:value :reason :source}`.
+
+   Example:
+   ```clojure
+   (defc terms-checkbox [checked?]
+     (ref cb (ui/use checkbox/primitive {}))
+     (hook (ui/sync! cb {:checked? checked?}))
+     (render
+       (<< [:button {:ui/part [cb :root]}
+            (ui/when-present [cb :indicator]
+              (<< [:span {:ui/part [cb :indicator]} \"✓\"]))])))
+   ```"
   (:require
     [clojure.string :as str]
     [shadow.cljs.modern :as modern]

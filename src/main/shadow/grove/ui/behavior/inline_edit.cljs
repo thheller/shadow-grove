@@ -1,7 +1,27 @@
 (ns shadow.grove.ui.behavior.inline-edit
-  "In-place text editing behavior for tables, grids, and renameable items (Enter/F2/type/double-click
-   to edit, Enter/Tab to commit, Escape to cancel, automatic focus restoration).
-   Ported from `@ui-sdk/core` `foundation/lists/inline-edit.ts`."
+  "In-place text editing behavior for tables, grids, and renameable items (Enter/F2/type/
+   double-click to edit, Enter/Tab to commit, Escape to cancel, automatic focus restoration).
+
+   Factory & helpers (`InlineEdit`):
+   - `(create-inline-edit ctx opts)`:
+       :key       - state key storing currently edited id or nil (default :editing)
+       :value     - (fn [id] string) current committed text for id
+       :commit    - (fn [id text {:keys [reason event]}] bool) returning false keeps open
+       :disabled? - optional (fn [id] bool)
+   - `edit-id` [ie state], `edit-start!` ([ie id] / [ie id details]),
+     `edit-keydown!` [ie event id], `edit-dblclick!` [ie event id],
+     `edit-bind-input` [ie el], `edit-input-keydown!` [ie event],
+     `edit-end!` ([ie] / [ie reason] / [ie reason event]), `edit-cancel!` [ie].
+
+   Usage:
+     (store/define-primitive
+       {:name :editable :state (fn [_] {:editing nil})
+        :api (fn [ctx] (inline-edit/create-inline-edit ctx {:value get-name :commit save-name!}))
+        :slots {:item {:on {:keydown (fn [e {:keys [api key]}] (inline-edit/edit-keydown! api e key))
+                            :dblclick (fn [e {:keys [api key]}] (inline-edit/edit-dblclick! api e key))}}
+                :input {:bind (fn [el {:keys [api]}] (inline-edit/edit-bind-input api el))
+                        :on {:keydown (fn [e {:keys [api]}] (inline-edit/edit-input-keydown! api e))
+                             :blur (fn [e {:keys [api]}] (inline-edit/edit-end! api :focus-out e))}}}})"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.dom :as dom]

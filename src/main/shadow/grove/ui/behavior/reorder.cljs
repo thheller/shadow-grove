@@ -1,7 +1,31 @@
 (ns shadow.grove.ui.behavior.reorder
   "List and grid drag-and-drop / keyboard reordering behavior with live ARIA announcements,
    multi-item group dragging, auto-scroll, and optional floating drag preview.
-   Ported from `@ui-sdk/core` `foundation/drag-and-drop/reorder.ts`."
+
+   Factory & helpers (`ReorderBehavior`):
+   - `(create-reorder ctx opts)`:
+       :key         - state key holding ordered vector of keys (default :order)
+       :draft       - state key holding active reorder draft (default :reorder-draft)
+       :set         - (fn [next-order details] bool) commits reordered vector
+       :orientation - optional (fn [] :vertical | :horizontal | :grid) (default :vertical)
+       :disabled?   - optional (fn [item-entry] bool)
+       :group       - optional (fn [key] seq-of-keys) for multi-item dragging
+       :preview?    - float a Top-Layer drag preview clone + auto-scroll
+       :auto-scroll - false or opts map for `dnd/create-auto-scroll`
+       :label / :message
+   - `reorder-bind` [r el part], `reorder-order` [r state], `reorder-moving?` [r state k],
+     `reorder-dragging?` [r state k], `reorder-keydown!` [r ev k], `reorder-pointerdown!` [r ev k],
+     `reorder-grab!` [r k], `reorder-move-to!` [r idx], `reorder-drop!`, `reorder-cancel!`, `reorder-move!`.
+   - Pure math: `drop-index`, `grid-drop-index`, `columns-of`, `index-of`, `moved-to`, `gathered`, `reorder-message`.
+
+   Usage:
+     (store/define-primitive
+       {:name :sortable :live #{:reorder-draft} :state (fn [_] {:order [:a :b :c] :reorder-draft nil})
+        :api (fn [ctx] (reorder/create-reorder ctx {:set (fn [ord d] ((:change ctx) :order ord d))}))
+        :slots {:item {:bind (fn [el part] (reorder/reorder-bind (:api part) el part))
+                       :attrs (fn [st {:keys [api key]}] {:data-moving (when (reorder/reorder-moving? api st key) \"\")})
+                       :on {:pointerdown (fn [e {:keys [api key]}] (reorder/reorder-pointerdown! api e key))
+                            :keydown (fn [e {:keys [api key]}] (reorder/reorder-keydown! api e key))}}}})"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.behavior.dnd :as dnd]

@@ -1,14 +1,31 @@
 (ns shadow.grove.ui.behavior.text
-  "Text matching/highlighting, terminal-style input history, locale normalization,
-   and mobile/autofill input hints.
-   Ported from `@ui-sdk/core` `foundation/{text/{match,fuzzy,input-history,locale,caret},forms/input-hints}`."
+  "Locale-aware text matching and fuzzy scoring, caret rectangle measurement, terminal-style
+   input history recall, and mobile/autofill input attribute hints.
+
+   Public API:
+     Locale: (to-locale tag) (user-locale) (page-locale & [el]) (locale-of state)
+     Matching & fuzzy:
+       (set-match-locale! locale) (create-folder locale) (fold-text text)
+       (starts-word? text idx) (leading-spaces text)
+       (match-ranges text query & [mode]) ; mode: :contains (default) | :starts-with | :fuzzy
+       (match-segments text ranges) (fuzzy-score text query) (fuzzy-filter item query)
+     Caret & history:
+       (create-caret-rects field) -> (fn [offset] {:x :y :width :height})
+       (at-text-edge? direction event)
+       (create-input-history {:keys [entries read write get-entry-key at-edge?]}) -> InputHistory
+       (history-keydown! h event) (history-reset! h)
+     Hints: (input-hints kind & [{:keys [enter]}])
+
+   Usage (standalone or in `store/define-primitive` `:slots`):
+     :slots {:input {:attrs (fn [_ _] (text/input-hints :search))
+                     :on {:keydown (fn [ev {:keys [api]}] (text/history-keydown! api ev))}}}"
   (:require
     [clojure.string :as str]
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.dom :as dom]))
 
 ;; ============================================================================
-;; 1. Locale Helpers (`foundation/text/locale.ts`)
+;; 1. Locale Helpers
 ;; ============================================================================
 
 (defn to-locale
@@ -46,7 +63,7 @@
   (or (:locale state) (:page-locale state) "en-US"))
 
 ;; ============================================================================
-;; 2. Search Matching, Fuzzy Ranking & Highlighting (`match.ts`, `fuzzy.ts`)
+;; 2. Search Matching, Fuzzy Ranking & Highlighting
 ;; ============================================================================
 
 (def ^:private ascii-re #"^[\u0000-\u007f]*$")
@@ -270,7 +287,7 @@
           :else (subsequence-score haystack needle))))))
 
 (defn fuzzy-score
-  "Scores how well `text` matches `query` in `[0.0 .. 1.0]` (matching `@ui-sdk/core/text-match`).
+  "Scores how well `text` matches `query` in `[0.0 .. 1.0]`.
    1.0 = exact (or empty query), 0.9+ = prefix, 0.75+ = word-start substring, 0.6+ = substring,
    0.1..0.5 = ordered subsequence, 0.0 = no match."
   [text query]
@@ -293,7 +310,7 @@
           keywords)))))
 
 ;; ============================================================================
-;; 3. Caret Measurement & Input History (`caret.ts`, `input-history.ts`)
+;; 3. Caret Measurement & Input History
 ;; ============================================================================
 
 (def ^:private mirrored-props
@@ -518,7 +535,7 @@
 (defn history-reset! [^InputHistory h] (.reset! h))
 
 ;; ============================================================================
-;; 4. Mobile & Autofill Input Hints (`foundation/forms/input-hints.ts`)
+;; 4. Mobile & Autofill Input Hints
 ;; ============================================================================
 
 (def ^:private exact-hints

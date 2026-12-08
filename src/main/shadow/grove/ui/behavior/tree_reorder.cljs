@@ -1,7 +1,29 @@
 (ns shadow.grove.ui.behavior.tree-reorder
-  "Hierarchical tree drag-and-drop / keyboard reordering and nesting behavior
-   (moving subtrees intact with horizontal indent/outdent depth clamping).
-   Ported from `@ui-sdk/core` `foundation/drag-and-drop/tree-reorder.ts`."
+  "Hierarchical tree drag-and-drop and keyboard reordering/nesting behavior, moving subtrees
+   intact with horizontal indent/outdent depth clamping on flat `{:key :depth}` row vectors.
+
+   Public API:
+     Pure math: (subtree-end rows idx) (place-of rows idx) (depth-range above below & [max-d])
+                (moved-rows rows k before-k depth) (placed-rows rows k before-k depth & [max-d])
+                (tree-reorder-message ctx)
+     Controller: (create-tree-reorder ctx opts) -> TreeReorderBehavior
+       opts: :key (:rows), :draft (:tree-reorder-draft), :set, :disabled?, :max-depth,
+             :indent (24), :preview? (false), :auto-scroll, :label, :message
+     (tree-reorder-bind tr el k) (tree-reorder-rows tr st)
+     (tree-reorder-moving? tr st k) (tree-reorder-dragging? tr st k)
+     (tree-reorder-keydown! tr ev k) (tree-reorder-pointerdown! tr ev k)
+     (tree-reorder-grab! tr k) (tree-reorder-place! tr slot-idx depth)
+     (tree-reorder-drop! tr & [ev]) (tree-reorder-cancel! tr)
+     (tree-reorder-move! tr k before-k depth)
+
+   Usage in `store/define-primitive`:
+     :live #{:tree-reorder-draft}
+     :api (fn [ctx] (tree-reorder/create-tree-reorder ctx {:key :rows :set #(...)}))
+     :slots {:row {:bind (fn [el {:keys [api key]}] (tree-reorder/tree-reorder-bind api el key))
+                   :on {:pointerdown (fn [ev {:keys [api key]}]
+                                       (tree-reorder/tree-reorder-pointerdown! api ev key))
+                        :keydown (fn [ev {:keys [api key]}]
+                                   (tree-reorder/tree-reorder-keydown! api ev key))}}}"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.behavior.dnd :as dnd]

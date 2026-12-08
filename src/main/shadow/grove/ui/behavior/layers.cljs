@@ -1,10 +1,26 @@
 (ns shadow.grove.ui.behavior.layers
-  "Composable overlay infrastructure (see doc/ui-sdk.md).
-   Ported from `@ui-sdk/core` `foundation/{popups/{layers,inert,scroll-lock,position},motion/presence,disclosure/panel}`:
-   - Global overlay layer stack (Escape routing to topmost layer, outside press with touch slop & drag-select safety, persistent layers for Toasts)
-   - Ref-counted modal `inert-outside!` (sparing aria-live & persistent layers) & scrollbar-safe `lock-scroll!`
-   - Live anchor `position!` using pure math/compute-placement + ResizeObserver + scroll listeners
-   - WAAPI `animate-in!` / `animate-out!` / `animate-out-together!` + collapsible `bind-panel!`."
+  "Composable overlay infrastructure: layer stack, modal inert/scroll lock, live anchor
+   positioning, presence transitions, and collapsible panel motion.
+
+   Exports:
+   - Layer stack: `(bind-layer! el {:keys [on-dismiss contains? modal? top-layer? close-on-blur?]})`,
+     `push-layer!`, `find-layer`, `bind-persistent-layer!`, `raise-persistent-layers!`,
+     `active-layers`, `dismissal?`.
+   - Modal & scroll: `inert-outside!` [keep-els], `lock-scroll!` [].
+   - Anchor positioning: `(position! anchor-fn el opts-fn)` (`:side :align :side-offset
+     :align-offset :collision-padding :arrow-padding :arrow-el :arrow-fn :on-anchor-hidden`),
+     `sync-arrow!`, `visible-viewport`, `virtual-anchor-rect`, `dom-element?`, `dom-anchor-hidden?`.
+   - Presence & panels: `animate-in!`, `animate-out!`, `animate-out-together!`,
+     `when-animations-finished!`, `supports-hidden-until-found?`, `hidden-attrs`,
+     `bind-findable!`, `(bind-panel! el {:keys [open? exiting? subscribe-fn on-exited animate-initial?]})`.
+
+   Usage (standalone slot `:bind` for positioned overlay):
+     (store/define-primitive
+       {:name :floating :state (fn [_] {:open? false})
+        :slots {:content {:bind (fn [el {:keys [instance]}]
+                                  (let [stop-p (layers/position! #((:element (:ctx instance)) :trigger) el {:side :bottom})
+                                        stop-l (layers/bind-layer! el {:on-dismiss (fn [_ _] (close!))})]
+                                    (fn [] (stop-p) (stop-l))))}}})"
   (:require
     [shadow.grove.ui.dom :as dom]
     [shadow.grove.ui.math :as math]

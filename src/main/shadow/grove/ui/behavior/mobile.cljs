@@ -1,6 +1,20 @@
 (ns shadow.grove.ui.behavior.mobile
   "Mobile visual viewport, safe-area inset, on-screen keyboard avoidance, and sheet breakpoint helpers.
-   Ported from `@ui-sdk/core` `foundation/{platform/{viewport,keyboard},popups/presentation}`."
+
+   Exports:
+   - `(matches-sheet?)`: true for `(max-width: 640px) and (pointer: coarse)`.
+   - `(bind-viewport! el opts?)` (`:on-change` callback): sets `--keyboard-inset`,
+     `--visual-viewport-width`, `--visual-viewport-height`, `--visual-viewport-top`,
+     and `data-keyboard` on `el`; returns a zero-arg cleanup fn.
+   - `(bind-avoid-keyboard! el)`: lifts a fixed/sticky bottom bar via CSS `translate`
+     above the on-screen keyboard and toggles `data-keyboard`; returns cleanup fn.
+   - `measure-viewport` [view vv], `keyboard-inset` [view size keyboard].
+
+   Usage:
+     (store/define-primitive
+       {:name :sheet :state (fn [_] {:open? false})
+        :slots {:root {:bind (fn [el _] (mobile/bind-viewport! el nil))}
+                :footer {:bind (fn [el _] (mobile/bind-avoid-keyboard! el))}}})"
   (:require
     [clojure.string :as str]))
 
@@ -14,7 +28,7 @@
          (.-matches (.matchMedia js/window "(max-width: 640px) and (pointer: coarse)")))))
 
 ;; ============================================================================
-;; 1. Visual Viewport & On-Screen Keyboard Measurement (`keyboard.ts`)
+;; 1. Visual Viewport & On-Screen Keyboard Measurement
 ;; ============================================================================
 
 (def ^:private keyboardless-input-types
@@ -139,7 +153,7 @@
         ((:stop shared))))))
 
 ;; ============================================================================
-;; 2. `bind-viewport!` & `bind-avoid-keyboard!` (`platform/viewport.ts`)
+;; 2. `bind-viewport!` & `bind-avoid-keyboard!`
 ;; ============================================================================
 
 (def ^:private safe-sides ["top" "right" "bottom" "left"])

@@ -1,6 +1,29 @@
 (ns shadow.grove.ui.behavior.area
   "Two-dimensional direct-manipulation surface behavior (color pads, XY mixers, pan minimaps).
-   Ported from `@ui-sdk/core` `foundation/direct-manipulation/area.ts`."
+
+   Factory & `p/IArea` wrappers (`[area ...]`):
+   - `(create-area ctx opts)` -> `AreaBehavior` implementing `p/IArea`:
+       :value      - (fn [state] {:x num :y num})
+       :set        - (fn [{:keys [x y]} details] bool)
+       :on-commit  - optional (fn [{:keys [x y]} details])
+       :x / :y     - optional (fn [] {:min :max :step :label}) (default 0..1, step 0.01)
+       :invert-y?  - true (default: y=0 bottom, y=1 top) or false (top-down)
+       :disabled?  - optional (fn [] bool)
+       :value-text - optional (fn [{:keys [x y]}] string)
+   - `set-value!` ([area v] / [area v details]), `pointerdown!` [area ev el],
+     `keydown!` [area ev], `fractions` [area state], `thumb-style` [area state],
+     `thumb-attrs` [area state]. Helpers: `normalize-axis`, `axis-fraction`.
+
+   Usage:
+     (store/define-primitive
+       {:name :pad :state (fn [_] {:pos {:x 0.5 :y 0.5}})
+        :api (fn [ctx]
+               (area/create-area ctx
+                 {:value :pos :set (fn [v d] ((:change ctx) :pos v d))}))
+        :slots {:track {:on {:pointerdown (fn [e {:keys [api el]}] (area/pointerdown! api e el))
+                             :keydown (fn [e {:keys [api]}] (area/keydown! api e))}}
+                :thumb {:attrs (fn [st {:keys [api]}] (area/thumb-attrs api st))
+                        :style (fn [st {:keys [api]}] (area/thumb-style api st))}}})"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.behavior.pointer :as pointer]
@@ -199,7 +222,7 @@
      :set        - (fn [{:keys [x y]} details] bool)
      :on-commit  - optional (fn [{:keys [x y]} details])
      :x / :y     - optional fns returning {:min :max :step :label} (default 0..1 step 0.01)
-     :invert-y?  - when true (default, matching @ui-sdk/core), y=0 is bottom and y=1 is top;
+     :invert-y?  - when true (default), y=0 is bottom and y=1 is top;
                    pass false for top-down image/minimap coordinates
      :disabled?  - optional (fn [] bool)
      :value-text - optional (fn [{:keys [x y]}] string)"

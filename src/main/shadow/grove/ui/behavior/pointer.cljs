@@ -1,6 +1,25 @@
 (ns shadow.grove.ui.behavior.pointer
   "Pointer drag tracking, rAF move coalescing, click suppression, and single-drag sessions.
-   Ported from `@ui-sdk/core` `foundation/drag-and-drop/pointer.ts`."
+
+   Exports:
+   - `(create-drag-session on-destroy)` -> `DragSession` enforcing at most one active
+     pointer drag with auto-cancel on destroy; methods `.active?`, `.accepts?` [ev],
+     `.start!` [el down opts], `.start-on-move!` [el down {:keys [pick on-tap] ...}], `.cancel!`.
+   - `(bind-drag! el down opts)`:
+       :threshold (default 0), :lock?, :cancel-on-escape?, :coalesce? (default true),
+       :on-start (fn [ev]), :on-move (fn [{:keys [x y movement-x movement-y locked? event]}]),
+       :on-end (fn [ev canceled?]). Returns zero-arg `stop!` cleanup fn.
+   - `drag-threshold` (3), `is-drag?` [dx dy], `is-drag-press?` [ev],
+     `secondary-pointer?` [ev], `request-pointer-lock!` [el], `swallow-next-click!`.
+
+   Usage:
+     (store/define-primitive
+       {:name :draggable :state (fn [_] {})
+        :api (fn [ctx] (pointer/create-drag-session (:on-destroy ctx)))
+        :slots {:handle {:on {:pointerdown (fn [e {:keys [api el]}]
+                                             (when (.accepts? api e)
+                                               (.start! api el e {:threshold pointer/drag-threshold
+                                                                  :on-move (fn [{:keys [x y]}] ...)})))}}}})"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.dom :as dom]))

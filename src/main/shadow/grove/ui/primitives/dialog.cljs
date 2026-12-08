@@ -1,9 +1,51 @@
 (ns shadow.grove.ui.primitives.dialog
-  "Accessible Dialog, Alert Dialog, and Slide-Over Drawer primitives.
-   Composed over `behavior/popup` (Top Layer, focus trap, scroll lock, background inert,
-   nested Escape stack, WAAPI enter/exit transitions, and return-focus restoration).
-   `drawer-primitive` resolves logical RTL sides (`:start` / `:end`) via `math/physical-side`
-   and adds pointer/touch swipe-to-dismiss with scroll-container awareness and non-dismissible resistance."
+  "Accessible modal Dialog (`role=\"dialog\"`), Alert Dialog (`role=\"alertdialog\"`), and
+   RTL-aware swipe-to-dismiss Slide-Over Drawer primitives over Top-Layer `behavior/popup`.
+
+   Exports: `primitive` (`::dialog`), `alert-primitive` (`::alert-dialog`),
+   `drawer-primitive` (`::drawer`), `resolve-drawer-side`, `compute-swipe-threshold`,
+   `bind-drawer-swipe!`.
+
+   Options:
+   - Static (`ui/use`): `:id`, `:default-open?` (`false`), `:default-payload`,
+     `:outside-press` (`:click` dialog/drawer, `:none` alert-dialog), `:positioned?` (`false`),
+     `:on-open-change`, `:on-payload-change`, `:on-dismiss-attempt`.
+   - Synced (`ui/sync!`): `:open?`, `:payload` (controlled), `:modal?` (`true`), `:trap-focus?`
+     (defaults to `:modal?`), `:dismissible?` (`true`), `:initial-focus` (`:auto` | `:none` |
+     `:content` | selector | fn), `:final-focus` (`:trigger` | `:none` | selector | fn),
+     `:close-on-anchor-hidden?` (`true`), `:side` / `:align` / `:side-offset` / `:align-offset`
+     / `:collision-padding` / `:arrow-padding` (when `:positioned?`).
+   - `drawer-primitive` extras: `:side` (`:right`; `:left`/`:right`/`:top`/`:bottom`/`:start`/
+     `:end`/`:inline-start`/`:inline-end`), `:swipe?` (`true`), `:swipe-threshold` (`0.35` or px),
+     `:swipe-velocity` (`0.5` px/ms).
+
+   Slots & Props:
+   - `:trigger` (keyed `:id`/`:value`/`:index`, props `:payload`, `:disabled?`) — `aria-haspopup=\"dialog\"`,
+     `aria-expanded`, `aria-controls`, `data-open`/`data-closed`, `data-disabled`.
+   - `:backdrop` (`ui/when-present`, `:keep-mounted?`) — `aria-hidden=\"true\"`, `hidden`,
+     `data-open`/`data-closed`, `data-starting-style`/`data-ending-style`.
+   - `:content` (`ui/when-present`, `:keep-mounted?`) — `role=\"dialog\"`/`\"alertdialog\"`,
+     `aria-modal=\"true\"`, `aria-labelledby`, `aria-describedby`, `hidden`, `data-open`/`data-closed`,
+     `data-starting-style`/`data-ending-style`; `drawer-primitive` adds `data-side`, `data-swiping`,
+     and `--drawer-swipe-progress`.
+   - `:title` / `:description` (`aria-labelledby`/`aria-describedby`), `:close` (`type=\"button\"`).
+
+   Events: `::dialog/open-change`, `::dialog/payload-change` (`{:value :reason :source}`),
+   `::dialog/dismiss-attempt` (`{:reason}` when `:dismissible? false`).
+
+   Example:
+   ```clojure
+   (defc confirm-dialog []
+     (ref dlg (ui/use dialog/primitive {}))
+     (render
+       (<< [:button {:ui/part [dlg :trigger]} \"Open\"]
+           (ui/when-present [dlg :backdrop]
+             (<< [:div {:ui/part [dlg :backdrop]}]))
+           (ui/when-present [dlg :content]
+             (<< [:div {:ui/part [dlg :content]}
+                  [:h2 {:ui/part [dlg :title]} \"Confirm\"]
+                  [:button {:ui/part [dlg :close]} \"Close\"]])))))
+   ```"
   (:require
     [shadow.grove.ui.behavior.popup :as popup]
     [shadow.grove.ui.dom :as dom]

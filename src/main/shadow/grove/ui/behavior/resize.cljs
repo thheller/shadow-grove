@@ -1,6 +1,31 @@
 (ns shadow.grove.ui.behavior.resize
   "8-handle box resizing, moving, surface drawing, aspect-ratio locking, and bounds clamping.
-   Ported from `@ui-sdk/core` `foundation/direct-manipulation/resize.ts`."
+   Tracks active drag drafts in a `:live` store key and commits rounded bounds on release.
+
+   Public API:
+     (create-resize ctx opts) -> ResizeBehavior
+       opts: :boxes, :key (:boxes), :draft (:resize-draft), :set, :bounds, :min, :max,
+             :aspect, :snap, :step (1), :large-step (step*10), :scale (1), :disabled?,
+             :label, :message, :on-draft-change
+     (resize-box from handle dx dy & [limits]) ; pure {:x :y :width :height} calc
+     (resize-box-of r state k) (resize-dragging r state k) (resize-style r state k)
+     (resize-box-style r state k) (resize-handle-attrs r handle)
+     (resize-to! r k box & [details handle]) (resize-by! r k handle dx dy & [details])
+     (resize-keydown! r ev k handle) (resize-pointerdown! r ev k handle el)
+     (resize-surface-pointerdown! r ev k at surface) (resize-message ctx) resize-cursors
+
+   Usage in `store/define-primitive`:
+     :live #{:resize-draft}
+     :api (fn [ctx] (resize/create-resize ctx {:key :boxes :set #(...)}))
+     :slots
+     {:box {:style (fn [st {:keys [api key]}]
+                     (merge (resize/resize-box-style api st key)
+                            (resize/resize-style api st key)))}
+      :handle {:attrs (fn [_ {:keys [api props]}] (resize/resize-handle-attrs api (:handle props)))
+               :on {:pointerdown (fn [ev {:keys [api el props]}]
+                                   (resize/resize-pointerdown! api ev (:box props) (:handle props) el))
+                    :keydown (fn [ev {:keys [api props]}]
+                               (resize/resize-keydown! api ev (:box props) (:handle props)))}}}"
   (:require
     [clojure.string :as str]
     [shadow.cljs.modern :as modern]

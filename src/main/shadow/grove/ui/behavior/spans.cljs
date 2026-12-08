@@ -1,7 +1,26 @@
 (ns shadow.grove.ui.behavior.spans
   "Calendar/timeline/Gantt span drawing, moving, edge resizing, overlap lane stacking,
    and cross-track keyboard/pointer editing.
-   Ported from `@ui-sdk/core` `foundation/direct-manipulation/spans.ts`."
+
+   Public API:
+     Pure math: (stack-spans spans) (span-free? spans span) (spans-message ctx)
+     Controller: (create-spans ctx opts) -> SpansBehavior
+       opts: :key (:spans), :draft (:spans-draft), :set, :create, :min (0), :max (100),
+             :step (1), :min-size (step), :max-size, :size, :axis (:y | :x), :tracks,
+             :overlap? (true), :disabled?, :label, :message, :auto-scroll
+     (spans-bind-track s el tk) (spans-bind-span s el id)
+     (spans-all s st) (spans-on s st tk) (spans-action s st id)
+     (spans-style s sp & [lane-info]) (spans-attrs s st id) (spans-value-at s tk x y)
+     (spans-track-pointerdown! s ev tk) (spans-span-pointerdown! s ev id) (spans-keydown! s ev id)
+     (spans-update! s id patch) (spans-remove! s id) (spans-cancel! s)
+
+   Usage in `store/define-primitive`:
+     :live #{:spans-draft}
+     :api (fn [ctx] (spans/create-spans ctx {:key :spans :set #(...)}))
+     :slots {:track {:bind (fn [el {:keys [api key]}] (spans/spans-bind-track api el key))
+                     :on {:pointerdown (fn [ev {:keys [api key]}] (spans/spans-track-pointerdown! api ev key))}}
+             :span  {:attrs (fn [st {:keys [api key]}] (spans/spans-attrs api st key))
+                     :bind (fn [el {:keys [api key]}] (spans/spans-bind-span api el key))}}"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.behavior.dnd :as dnd]

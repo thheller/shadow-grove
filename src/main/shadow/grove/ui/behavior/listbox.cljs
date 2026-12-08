@@ -1,9 +1,25 @@
 (ns shadow.grove.ui.behavior.listbox
-  "Composable listbox, typeahead, and single/multi-selection behaviors (see doc/ui-sdk.md).
-   Ported from `@ui-sdk/core` `foundation/{lists/{listbox,typeahead},selection/selection}`.
-   Supports live `:highlighted` updates (O(1) DOM patching via `:live` + `:selects`),
-   filtering, keyboard navigation (Arrows/Home/End/PageUp/PageDown/Typeahead),
-   and real or virtual (`aria-activedescendant`) focus."
+  "Composable listbox, typeahead, and single/multi-selection behaviors supporting live
+   `:highlighted` updates, filtering, keyboard navigation, and virtual or real focus.
+
+   Factories & Protocols (`p/IListbox`, `p/ISelection`):
+   - `(create-listbox ctx opts)` -> `Listbox` (`p/IListbox`: `-option-id`, `-active-id`,
+     `-highlighted`, `-highlight!`, `-move!`, `-matches-part?`, `-visible-items`,
+     `-enabled-items`, `-listbox-order`, `-reset-typeahead!`, `-listbox-keydown`):
+       :slot :item, :key :highlighted (put in `:live`), :focus :virtual|:real,
+       :loop? fn, :query fn, :filter fn (:contains|:starts-with|:fuzzy|:none|fn).
+   - `(create-selection ctx opts)` -> `SelectionModel` (`p/ISelection`: `-selected?`,
+     `-choose!`, `-toggle-select!`, `-extend-select!`, `-toggle-all!`, `-reset-anchor!`):
+       :key, :multiple? fn, :order fn, :selectable? fn, :set-val! fn.
+   - `(create-typeahead timeout-ms?)`, `typeahead-key?`, `option-id`, `item-label`.
+
+   Usage:
+     (store/define-primitive
+       {:name :list :live #{:highlighted} :selects {:item :highlighted}
+        :state (fn [_] {:highlighted nil :value nil})
+        :api (fn [ctx] (listbox/create-listbox ctx {:slot :item :key :highlighted}))
+        :slots {:root {:on {:keydown (fn [e {:keys [api]}] (p/-listbox-keydown api e nil))}}
+                :item {:attrs (fn [st {:keys [api key]}] {:data-highlighted (when (= (p/-highlighted api st) key) \"\")})}}})"
   (:require
     [clojure.string :as str]
     [shadow.cljs.modern :as modern]

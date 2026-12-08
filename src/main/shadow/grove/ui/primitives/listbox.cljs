@@ -1,9 +1,43 @@
 (ns shadow.grove.ui.primitives.listbox
-  "Accessible standalone Listbox primitive (`role=\"listbox\"` / `role=\"option\"`).
-   Supports virtual (`aria-activedescendant`) and roving focus (`:virtual-focus? false`),
-   single and multi-select (`Shift+Arrow`, `Shift+Click`, `Ctrl/Cmd+A`),
-   `:automatic` vs `:manual` activation, `:horizontal` / `:vertical` orientation,
-   diacritic-folded typeahead, and `a[href]` Enter activation."
+  "Accessible standalone Listbox primitive (`role=\"listbox\"` / `role=\"option\"`) supporting
+   virtual (`aria-activedescendant`) or roving focus, single/multi-select, and typeahead.
+
+   Exports: `primitive` (`::listbox`).
+
+   Options:
+   - Static (`ui/use`): `:id`, `:default-value` (`nil`, or `[]` when `:multiple?`),
+     `:on-value-change`, `:on-value-commit`.
+   - Synced (`ui/sync!`): `:value` (controlled), `:multiple?` (`false`), `:activation` (`:manual`
+     | `:automatic`), `:deselectable?` (`false`), `:orientation` (`:vertical` | `:horizontal`),
+     `:virtual-focus?` (`true`), `:disabled?` (`false`), `:read-only?` (`false`),
+     `:required?` (`false`), plus dynamic `:loop?` (`true`).
+
+   Slots & Props (no CSS custom vars):
+   - `:root` — `role=\"listbox\"`, `aria-multiselectable`, `aria-orientation`, `aria-readonly`,
+     `aria-required`, `aria-activedescendant` (when `:virtual-focus?`), `data-orientation`,
+     `data-readonly`, `data-required`, `data-disabled`.
+   - `:item` (keyed `:value`/`:id`/`:index`, part props `:label`, `:disabled?`) — `role=\"option\"`,
+     `aria-selected`, `data-selected`, `data-highlighted`, `data-disabled`, `tabindex`.
+   - `:item-indicator` (`ui/when-present`, keyed `:value`/`:id`/`:index`, part prop `:keep-mounted?`)
+     — `aria-hidden=\"true\"`, `data-selected`.
+   - `:group` (keyed `:value`/`:id`/`:index`) — `role=\"group\"`, `aria-labelledby`.
+   - `:group-label` (keyed `:value`/`:id`/`:index`) — `id` referenced by matching `:group`.
+   - `:separator` — `role=\"none\"`, `aria-hidden=\"true\"`.
+
+   Events: `::listbox/value-change`, `::listbox/value-commit` (`{:value :reason :source}`).
+
+   Example:
+   ```clojure
+   (defc tag-list [value]
+     (ref lb (ui/use listbox/primitive {:multiple? true}))
+     (hook (ui/sync! lb {:value value}))
+     (render
+       (<< [:ul {:ui/part [lb :root]}
+            [:li {:ui/part [lb :item {:value :a}]} \"Alpha\"
+             (ui/when-present [lb :item-indicator {:value :a}]
+               (<< [:span {:ui/part [lb :item-indicator {:value :a}]} \"✓\"]))]
+            [:li {:ui/part [lb :item {:value :b}]} \"Beta\"]])))
+   ```"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.behavior.listbox :as listbox]

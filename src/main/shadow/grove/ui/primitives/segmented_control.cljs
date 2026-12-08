@@ -1,7 +1,41 @@
 (ns shadow.grove.ui.primitives.segmented-control
-  "Accessible segmented control / radio pill strip (`role=\"radiogroup\"` / `role=\"radio\"`).
-   Composes roving tabindex focus + sliding active indicator + O(1) `:selects` updates
-   with native ClojureScript keyword values."
+  "Accessible segmented control primitive (`role=\"radiogroup\"` / `role=\"radio\"`) with roving
+   tabindex, 4-way arrow selection, activation-direction tracking, and sliding indicator.
+
+   Exports:
+   - `primitive` — `define-primitive` spec (`::segmented-control`, controlled `#{:value}`,
+     live `#{:stop}`).
+
+   Options:
+   - Static (`ui/use`): `:default-value` (nil), `:loop?` (`true`), `:on-value-change`,
+     `:on-value-commit`.
+   - Synced (`ui/sync!`): `:value` (controlled), `:orientation` (`:horizontal`),
+     `:disabled?` (`false`), `:read-only?` (`false`).
+
+   Slots & Props:
+   - `:root` — container (`role=\"radiogroup\"`, `aria-orientation`, `aria-readonly`,
+     `data-orientation`, `data-activation-direction`, `data-readonly`, `data-disabled`).
+   - `:item` (`{:value k :disabled? bool}`) — option button (`role=\"radio\"`, roving
+     `tabindex`, `aria-checked`, `data-selected`, `data-checked`/`data-unchecked`,
+     `data-disabled`).
+   - `:indicator` — sliding active indicator (`aria-hidden=\"true\"`, `data-orientation`,
+     `data-activation-direction`, `data-visible`; always mounted, no `ui/when-present`).
+   - CSS custom vars (on `:indicator`): `--indicator-left`, `--indicator-top`,
+     `--indicator-width`, `--indicator-height`.
+
+   Events:
+   - `::value-change` (`:on-value-change`) and `::value-commit` (`:on-value-commit`), payload
+     `{:value :reason :source}` (change cancelable via `(ui/cancel! ctrl)`).
+
+   Example:
+     (defc layout-strip []
+       (ref seg (ui/use segmented/primitive {:default-value :auto}))
+       (bind {:keys [value]} (ui/sync! seg))
+       (render
+         (<< [:div {:ui/part [seg :root]}
+              [:span {:ui/part [seg :indicator]}]
+              (for [k [:auto :eco :boost]]
+                [:button {:ui/part [seg :item {:value k}]} (name k)])])))"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.behavior.roving :as roving]

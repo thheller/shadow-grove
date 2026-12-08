@@ -1,11 +1,45 @@
 (ns shadow.grove.ui.primitives.slider
-  "Accessible Slider primitive (`role=\"slider\"`) with live preview vs commit split!
-   - `:on-value-change` / `::value-change` fires continuously during drag & keyboard stepping
-   - `:on-value-commit` / `::value-commit` fires once on pointerup / keyup / blur when value
-     actually changed
-   - Supports standard controlled (`:value`) and uncontrolled (`:default-value`) modes
-   - Optional `:value-text` / `:format` fn emits live `:aria-valuetext` on `:thumb`
-   - Sets `--slider-percent` CSS variable directly on track/indicator/thumb."
+  "Accessible range slider primitive (`role=\"slider\"`) with live drag/step preview and
+   committed value updates on pointerup, keyup, or blur.
+
+   Exports:
+   - `primitive` — `define-primitive` spec (`::slider`, controlled `#{:value}`, live
+     `#{:dragging? :value-text-fn}`).
+
+   Options:
+   - Static (`ui/use`): `:default-value` (defaults to `:min`), `:on-value-change`,
+     `:on-value-commit`.
+   - Synced (`ui/sync!`): `:value` (controlled), `:min` (`0`), `:max` (`100`), `:step` (`1`),
+     `:large-step` (`10 * step`), `:orientation` (`:horizontal`), `:disabled?` (`false`),
+     `:read-only?` (`false`), `:value-text` / `:format` (1-arg fn for `aria-valuetext`).
+
+   Slots & Props:
+   - `:root` — container (`data-orientation`, `data-readonly`, `data-disabled`, live
+     `data-dragging`).
+   - `:control` — layout wrapper (`data-orientation`).
+   - `:track` — pointer-drag track (`data-orientation`, `data-disabled`, live `data-dragging`).
+   - `:indicator` — filled track bar (`aria-hidden=\"true\"`, `data-orientation`, live
+     `data-dragging`).
+   - `:thumb` — focusable handle (`role=\"slider\"`, `tabindex`, `aria-valuemin`,
+     `aria-valuemax`, `aria-valuenow`, `aria-orientation`, `aria-readonly`, live
+     `aria-valuetext`, `data-orientation`, `data-disabled`, live `data-dragging`).
+   - All slots stay mounted (no `ui/when-present`).
+   - CSS custom vars (on `:root`, `:track`, `:indicator`, `:thumb`): `--slider-percent`.
+
+   Events:
+   - `::value-change` (`:on-value-change`, continuous during drag/keys, cancelable via
+     `(ui/cancel! ctrl)`) and `::value-commit` (`:on-value-commit`, on release/blur when
+     changed); payload `{:value :reason :source}`.
+
+   Example:
+     (defc volume-slider []
+       (ref vol (ui/use slider/primitive {:default-value 50 :min 0 :max 100 :step 1}))
+       (bind {:keys [value]} (ui/sync! vol))
+       (render
+         (<< [:div {:ui/part [vol :root]}
+              [:div {:ui/part [vol :track]}
+               [:div {:ui/part [vol :indicator]}]
+               [:div {:aria-label \"Volume\" :ui/part [vol :thumb]}]]])))"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.dom :as dom]

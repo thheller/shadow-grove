@@ -1,13 +1,31 @@
 (ns shadow.grove.ui.behavior.focus
   "Spatial navigation, 2D grid focus, focus recovery on unmount, and focus preservation helpers.
-   Ported from `@ui-sdk/core` `foundation/focus/{spatial,grid-focus,focus-recovery,keep-focus,press-keeps-focus}`."
+
+   Exports:
+   - Spatial nav: `(spatial-move {:keys [rect]}?)` (`roving` `:move` callback),
+     `nearest-in-direction` [from-rect candidates [dx dy]], `rect-coords`, `arrow-directions`.
+   - 2D Grid focus (`GridFocus`): `(create-grid-focus ctx opts)` (`:key` `:active`, `:rows`,
+     `:cols`, `:disabled?`, `:page-size` 10, `:reveal`, `:on-move`), `by-cell` (`:selects`),
+     `grid-active`, `grid-tab-index`, `grid-active?`, `grid-place-of`, `grid-bind`,
+     `grid-focus!`, `grid-keydown!`, `same-cell?`, `cell-name`.
+   - Focus recovery & preservation: `(create-focus-recovery {:keys [fallback]})`,
+     `recovery-bind` [rec el part], `keep-focus!` [element-fn], `focus-lost?`,
+     `hold-focus!`, `press-keeps-focus` (`{:pointerdown hold-focus! :mousedown hold-focus!}`).
+
+   Usage:
+     (store/define-primitive
+       {:name :grid :selects {:cell focus/by-cell} :state (fn [_] {:active {:row 0 :col 0}})
+        :api (fn [ctx] (focus/create-grid-focus ctx {:rows (constantly 4) :cols (constantly 4)}))
+        :slots {:cell {:attrs (fn [st {:keys [api props]}] {:tabindex (focus/grid-tab-index api st props)})
+                       :bind (fn [el {:keys [api props]}] (focus/grid-bind api el props))
+                       :on {:keydown (fn [e {:keys [api]}] (focus/grid-keydown! api e))}}}})"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.dom :as dom]
     [shadow.grove.ui.store :as store]))
 
 ;; ============================================================================
-;; 1. Spatial Navigation (`foundation/focus/spatial.ts`)
+;; 1. Spatial Navigation
 ;; ============================================================================
 
 (def arrow-directions
@@ -77,7 +95,7 @@
                  (nearest-in-direction (rect-of (:el from) from-k) cands dir))))))))))
 
 ;; ============================================================================
-;; 2. 2D Grid Focus (`foundation/focus/grid-focus.ts`)
+;; 2. 2D Grid Focus
 ;; ============================================================================
 
 (defn same-cell? [a b]
@@ -308,7 +326,7 @@
 (defn grid-keydown! [^GridFocus gf event] (.keydown! gf event))
 
 ;; ============================================================================
-;; 3. Focus Recovery (`foundation/focus/focus-recovery.ts`)
+;; 3. Focus Recovery
 ;; ============================================================================
 
 (modern/defclass FocusRecovery
@@ -377,7 +395,7 @@
   (.bind rec el part))
 
 ;; ============================================================================
-;; 4. Keep Focus & Press Keeps Focus (`keep-focus.ts`, `press-keeps-focus.ts`)
+;; 4. Keep Focus & Press Keeps Focus
 ;; ============================================================================
 
 (defn focus-lost? [^js active ^js el]

@@ -1,7 +1,34 @@
 (ns shadow.grove.ui.primitives.switch
-  "Accessible binary toggle switch primitive (`role=\"switch\"`).
-   Supports controlled/uncontrolled `:checked?`, `:disabled?`, `:read-only?`,
-   Space/Enter activation, and cancelable `:on-checked-change`."
+  "Accessible binary toggle switch primitive (`role=\"switch\"`, `aria-checked`) with
+   controlled/uncontrolled checked state, read-only/disabled guards, and cancelable changes.
+
+   Exports:
+   - `primitive` — `define-primitive` spec (`::switch`, controlled `#{:checked?}`).
+
+   Options:
+   - Static (`ui/use`): `:default-checked?` (`false`), `:on-checked-change`.
+   - Synced (`ui/sync!`): `:checked?` (controlled), `:disabled?` (`false`),
+     `:read-only?` (`false`).
+
+   Slots & Props:
+   - `:root` — interactive switch (`role=\"switch\"`, `type=\"button\"`, `tabindex`,
+     `aria-checked`, `aria-readonly`, `disabled`, `data-checked`/`data-unchecked`,
+     `data-readonly`, `data-disabled`).
+   - `:thumb` — decorative knob (`aria-hidden=\"true\"`, `data-checked`/`data-unchecked`,
+     `data-disabled`).
+   - All slots stay mounted (no `ui/when-present`); no part-props or CSS custom vars.
+
+   Events:
+   - `::checked-change` (`:on-checked-change`), payload `{:value :reason :source}`
+     (cancelable via `(ui/cancel! ctrl)`).
+
+   Example:
+     (defc mute-switch []
+       (ref sw (ui/use switch/primitive {:default-checked? false}))
+       (bind {:keys [checked?]} (ui/sync! sw))
+       (render
+         (<< [:button {:aria-label \"Mute\" :ui/part [sw :root]}
+              [:span {:ui/part [sw :thumb]}]])))"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.protocols :as p]

@@ -1,6 +1,45 @@
 (ns shadow.grove.ui.primitives.collapsible
-  "Accessible Collapsible (disclosure) and Accordion primitives with automatic
-   aria-expanded / aria-controls wiring and smooth WAAPI `--panel-height` animation."
+  "Accessible Collapsible disclosure and single/multi-panel Accordion (`role=\"region\"`)
+   primitives with `aria-expanded` / `aria-controls` wiring and WAAPI panel transitions.
+
+   Exports: `primitive` (`::collapsible`), `accordion-primitive` (`::accordion`).
+
+   Options:
+   - `primitive` static (`ui/use`): `:id`, `:default-open?` (`false`), `:on-open-change`.
+   - `primitive` synced (`ui/sync!`): `:open?` (controlled), `:disabled?` (`false`).
+   - `accordion-primitive` static (`ui/use`): `:id`, `:default-value` (`#{}`),
+     `:on-value-change`, `:on-value-commit`.
+   - `accordion-primitive` synced (`ui/sync!`): `:value` (controlled set/coll/scalar),
+     `:multiple?` (`false`), `:collapsible?` (`true`), `:disabled?` (`false`).
+
+   Slots & Props:
+   - `primitive`:
+     - `:root` — `data-open`/`data-closed`, `data-disabled`.
+     - `:trigger` — `aria-expanded`, `aria-controls`, `data-open`/`data-closed`, `data-disabled`.
+     - `:panel` (`ui/when-present`, part prop `:keep-mounted?`) — `hidden`, `data-open`/`data-closed`,
+       `data-starting-style`/`data-ending-style`, CSS vars `--panel-height`, `--panel-width`.
+   - `accordion-primitive`:
+     - `:root` — `data-disabled`.
+     - `:item` (keyed `:value`/`:id`/`:index`, part prop `:disabled?`) — `data-open`/`data-closed`, `data-disabled`.
+     - `:trigger` (keyed `:value`/`:id`/`:index`, part prop `:disabled?`) — `aria-expanded`,
+       `aria-controls`, `aria-disabled`, `data-open`/`data-closed`, `data-disabled`.
+     - `:panel` (`ui/when-present`, keyed `:value`/`:id`/`:index`, part prop `:keep-mounted?`) —
+       `role=\"region\"`, `aria-labelledby`, `hidden`, `data-open`/`data-closed`,
+       `data-starting-style`/`data-ending-style`, CSS vars `--panel-height`, `--panel-width`.
+
+   Events: `::collapsible/open-change` (`primitive`), `::collapsible/value-change` and
+   `::collapsible/value-commit` (`accordion-primitive`), all with `{:value :reason :source}`.
+
+   Example:
+   ```clojure
+   (defc faq-item [title body]
+     (ref c (ui/use collapsible/primitive {:default-open? false}))
+     (render
+       (<< [:div {:ui/part [c :root]}
+            [:button {:ui/part [c :trigger]} title]
+            (ui/when-present [c :panel]
+              (<< [:div {:ui/part [c :panel]} body]))])))
+   ```"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.behavior.layers :as layers]

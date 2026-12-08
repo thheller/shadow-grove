@@ -1,7 +1,29 @@
 (ns shadow.grove.ui.behavior.connect
   "Node-graph port-to-port connection behavior supporting pointer drag snapping and
    spatial keyboard navigation between ports with ARIA live announcements.
-   Ported from `@ui-sdk/core` `foundation/canvas/connect.ts`."
+
+   Factory & helpers (`ConnectBehavior`):
+   - `(create-connect ctx opts)`:
+       :slot         - port slot keyword (default :port)
+       :draft        - live state key for `{:from :to :x :y :keyboard?}` (default :connect-draft)
+       :connect      - (fn [from to details] bool) commits the edge
+       :can-connect? - optional (fn [from to] bool)
+       :point        - optional (fn [client-x client-y] {:x :y})
+       :radius       - optional (fn [] px) snap radius (default 28)
+       :label        - optional (fn [port-key] string)
+       :message      - optional (fn [{:keys [type from to]} label-fn] string)
+   - `connect-active?` [c], `connect-start!` [c from], `connect-target!` [c to],
+     `connect-commit!` ([c] / [c details]), `connect-cancel!` [c],
+     `connect-keydown!` [c event], `connect-pointerdown!` [c event from el],
+     `connect-role` [c state k] -> `:source` | `:target` | `:candidate` | nil.
+
+   Usage:
+     (store/define-primitive
+       {:name :graph :live #{:connect-draft} :state (fn [_] {:connect-draft nil})
+        :api (fn [ctx] (connect/create-connect ctx {:connect (fn [a b _] (add-edge! a b))}))
+        :slots {:port {:attrs (fn [st {:keys [api key]}] {:data-connect-role (some-> (connect/connect-role api st key) name)})
+                       :on {:pointerdown (fn [e {:keys [api key el]}] (connect/connect-pointerdown! api e key el))
+                            :keydown (fn [e {:keys [api]}] (connect/connect-keydown! api e))}}}})"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.behavior.focus :as focus]

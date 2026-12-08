@@ -1,8 +1,40 @@
 (ns shadow.grove.ui.primitives.number-input
-  "Accessible Number Input / Stepper primitive (`role=\"spinbutton\"`).
-   Composes hold-to-repeat (`behavior/repeat`), exact decimal snapping (`math/snap-value`),
-   keyboard stepping (Arrows/PageUp/PageDown/Home/End/Enter/Escape), direct typing,
-   standard controlled (`:value`) / uncontrolled (`:default-value`) modes, and live vs commit split."
+  "Accessible Number Input / Stepper primitive (`role=\"spinbutton\"`) with hold-to-repeat
+   increment/decrement, exact decimal snapping, keyboard stepping, and live-vs-commit updates.
+
+   Exports: `primitive` (`::number-input`), `parse-number`, `sanitize-num-opts`,
+   `clamp-and-snap`, `format-display`, `number-nav-keys`.
+
+   Options:
+   - Static (`ui/use`): `:id`, `:default-value` (`(or min 0)`), `:on-value-change`, `:on-value-commit`.
+   - Synced (`ui/sync!`): `:value` (controlled), `:min`, `:max`, `:step` (`1`),
+     `:large-step` (`(* 5 step)`), `:disabled?` (`false`), `:read-only?` (`false`).
+
+   Slots & Props (no `ui/when-present` slots or CSS custom vars):
+   - `:root` — `data-readonly`, `data-disabled`.
+   - `:group` — `role=\"group\"`, `data-disabled`.
+   - `:input` — `role=\"spinbutton\"`, `inputmode=\"decimal\"`, `aria-valuemin`, `aria-valuemax`,
+     `aria-valuenow`, `aria-readonly`, `disabled`, `readonly`, `data-disabled`.
+   - `:decrement` — `type=\"button\"`, `tabindex=\"-1\"`, `aria-label=\"Decrement\"`,
+     `disabled`/`data-disabled` when disabled, read-only, or at `:min`; hold-to-repeat.
+   - `:increment` — `type=\"button\"`, `tabindex=\"-1\"`, `aria-label=\"Increment\"`,
+     `disabled`/`data-disabled` when disabled, read-only, or at `:max`; hold-to-repeat.
+
+   Events: `::number-input/value-change` (live step/blur/enter/escape),
+   `::number-input/value-commit` (release/blur/enter/keyup), both `{:value :reason :source}`.
+
+   Example:
+   ```clojure
+   (defc qty-input [qty]
+     (ref ni (ui/use number-input/primitive {:min 0 :max 99 :step 1}))
+     (hook (ui/sync! ni {:value qty}))
+     (render
+       (<< [:div {:ui/part [ni :root]}
+            [:div {:ui/part [ni :group]}
+             [:button {:ui/part [ni :decrement]} \"-\"]
+             [:input {:ui/part [ni :input]}]
+             [:button {:ui/part [ni :increment]} \"+\"]]])))
+   ```"
   (:require
     [clojure.string :as str]
     [shadow.cljs.modern :as modern]

@@ -59,4 +59,4 @@ Mark stable non-changing arguments (such as a parent ref handle or static manage
       ["&:focus-visible" {:outline "2px solid #2563eb" :outline-offset "2px"}]))
   ```
 - Remember that `shadow-css` statically indexes `css` forms at build time (`build/css-release`), so keep CSS tokens/maps static inside `(css ...)`.
-- `shadow/grove/ui/base.css` (`@layer ui-sdk` reset for `[data-slot][hidden]` and `[data-slot][popover]`) is automatically included by `shadow-css` whenever `shadow.grove.ui` is required.
+- `shadow/grove/ui/base.css` (`@layer ui-sdk` reset for `[data-slot][hidden]` and `[data-slot][popover]`) is automatically included by `shadow-css` via the library jar's `shadow-css-index.edn` whenever `shadow.grove.ui` is required (never manually link or copy it).

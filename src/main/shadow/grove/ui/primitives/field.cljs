@@ -1,10 +1,45 @@
 (ns shadow.grove.ui.primitives.field
-  "Accessible Field and Fieldset primitives (`field/primitive`, `field/fieldset-primitive`).
-   Links `:label`, `:control`, `:description`, and `:error` (`role=\"alert\"`) via automatic
-   `id` / `for` / `aria-labelledby` / `aria-describedby` / `aria-invalid`,
-   supports both explicit `:ui/parts [[fld :control] ...]` composition and automatic
-   `bindFoundControl` DOM discovery, and exposes `data-disabled`, `data-invalid`,
-   `data-focused`, `data-required`, `data-valid` styling hooks."
+  "Accessible Form Field and Fieldset primitives wiring `:label`, `:control`, `:description`,
+   and `:error` (`role=\"alert\"`) via automatic `id`, `for`, `aria-*`, and validation attrs.
+
+   Exports: `primitive` (`::field`), `fieldset-primitive` (`::fieldset`), `control-attrs`,
+   `field-public-state`, `field-data-attrs`, `field-disabled?`, `field-invalid?`, `field-valid?`,
+   `find-control`, `check-native-validity`.
+
+   Options:
+   - `primitive` static (`ui/use`): `:id`.
+   - `primitive` synced (`ui/sync!`): `:name`, `:disabled?` (`false`), `:invalid?` (nil = native
+     Constraint Validation API, boolean overrides), `:required?` (`false`).
+   - `fieldset-primitive` static (`ui/use`): `:id`.
+   - `fieldset-primitive` synced (`ui/sync!`): `:disabled?` (`false`).
+
+   Slots & Props:
+   - `primitive` (all slots expose `data-disabled`, `data-required`, `data-focused`,
+     `data-invalid`, `data-valid`; no CSS custom vars):
+     - `:root` — tracks focus and auto-discovers native/ARIA controls when `:control` is absent.
+     - `:label` — sets `id` and `for` (when labelable); activates custom controls on press.
+     - `:control` (part props `:id`, `:described-by`) — sets `aria-labelledby`,
+       `aria-describedby`, `aria-invalid`, `aria-required`, `disabled`.
+     - `:description` (keyed `:value`/`:id`/`:index`, default `:default`) — registers for `aria-describedby`.
+     - `:error` (`ui/when-present`, keyed `:value`/`:id`/`:index`) — `role=\"alert\"`, registers
+       for `aria-describedby` when invalid.
+   - `fieldset-primitive`: `:set` (`disabled`, `aria-labelledby`, `aria-describedby`, `data-disabled`),
+     `:legend` (`data-disabled`), `:description` (keyed `:value`/`:id`/`:index`, `data-disabled`).
+
+   Events: none (`:controlled #{}`); native DOM `input` / `change` / `invalid` drive validity.
+
+   Example:
+   ```clojure
+   (defc email-field [invalid?]
+     (ref fld (ui/use field/primitive {}))
+     (hook (ui/sync! fld {:invalid? invalid? :required? true}))
+     (render
+       (<< [:div {:ui/part [fld :root]}
+            [:label {:ui/part [fld :label]} \"Email\"]
+            [:input {:ui/part [fld :control] :type \"email\"}]
+            (ui/when-present [fld :error]
+              (<< [:span {:ui/part [fld :error]} \"Invalid email\"]))])))
+   ```"
   (:require
     [clojure.string :as str]
     [shadow.cljs.modern :as modern]

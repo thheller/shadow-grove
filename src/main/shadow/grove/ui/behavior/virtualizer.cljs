@@ -1,7 +1,24 @@
 (ns shadow.grove.ui.behavior.virtualizer
   "Variable-size row/item virtualizer with binary-search windowing, ResizeObserver
    auto-measurement, above-viewport scroll anchoring, infinite-scroll `:on-end`, and `:keep`.
-   Ported from `@ui-sdk/core` `foundation/lists/virtualizer.ts`."
+
+   Public API:
+     (create-virtualizer opts) -> Virtualizer
+       opts: :count, :estimate, :key (`#(str %)`), :overscan (4), :horizontal? (false),
+             :scroll-margin (0), :keep, :on-end, :end-threshold (10)
+     (virtual-items v) -> [{:index :key :start :size} ...]
+     (virtual-size v) -> total px
+     (virtual-subscribe v listener) -> unsub-fn
+     (virtual-connect v el) -> disconnect-fn
+     (virtual-measure v idx el) -> unmeasure-fn
+     (virtual-scroll-to-index! v idx & [{:keys [align behavior]}]) ; align: :auto|:start|:end|:center
+     (virtual-refresh! v) (virtual-reset! v) (virtual-set-viewport! v offset viewport)
+
+   Usage in `store/define-primitive` (or standalone):
+     :api (fn [_] (virtualizer/create-virtualizer {:count #(count items) :estimate (constantly 40)}))
+     :slots {:scroller {:bind (fn [el {:keys [api]}] (virtualizer/virtual-connect api el))}
+             :item     {:bind (fn [el {:keys [api props]}]
+                                (virtualizer/virtual-measure api (:index props) el))}}"
   (:require
     [shadow.cljs.modern :as modern]))
 

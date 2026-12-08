@@ -1,6 +1,29 @@
 (ns shadow.grove.ui.behavior.preview
-  "Hover/press-slide live preview behavior (try an option before committing it, e.g. fonts/themes/swatches).
-   Ported from `@ui-sdk/core` `foundation/direct-manipulation/preview.ts`."
+  "Hover and press-slide live preview behavior for trying an option before committing it
+   (e.g. fonts, themes, color swatches).
+
+   Factory & helpers (`PreviewBehavior`):
+   - `(create-preview ctx opts)`:
+       :key       - state key holding previewed key or nil (default :preview)
+       :slot      - option slot keyword (default :item)
+       :value     - optional (fn [] committed-key)
+       :choose    - (fn [key {:keys [reason event]}] bool) commits chosen key
+       :set       - optional (fn [preview-key details] bool)
+       :disabled? - optional (fn [key] bool)
+       :label     - optional (fn [key] string)
+       :message   - optional (fn [label] string)
+   - `preview-show!` ([p k] / [p k details]), `preview-clear!` ([p] / [p details]),
+     `preview-choose!` ([p k] / [p k details]), `preview-dragging?` [p],
+     `preview-pointerdown!` [p event k surface], `preview-keydown!` [p event k].
+
+   Usage:
+     (store/define-primitive
+       {:name :swatch-picker :live #{:preview} :state (fn [_] {:value :blue :preview nil})
+        :api (fn [ctx] (preview/create-preview ctx {:value #(:value (store/store-get (:store ctx)))
+                                                    :choose (fn [k d] ((:change ctx) :value k d))}))
+        :slots {:item {:on {:pointerenter (fn [_ {:keys [api key]}] (preview/preview-show! api key))
+                            :pointerleave (fn [_ {:keys [api]}] (preview/preview-clear! api))
+                            :keydown (fn [e {:keys [api key]}] (preview/preview-keydown! api e key))}}}})"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.behavior.pointer :as pointer]

@@ -1,7 +1,24 @@
 (ns shadow.grove.ui.behavior.shortcuts
-  "Platform-aware keyboard shortcut parsing, formatting, ARIA attributes, and layer-aware
-   page/scoped shortcut registries.
-   Ported from `@ui-sdk/core` `foundation/{platform/platform,shortcuts/{create-shortcuts,shortcut-order,shortcuts}}`."
+  "Platform-aware keyboard shortcut parsing, formatting, ARIA attributes, and layer- and
+   scope-aware page/local shortcut registries.
+
+   Public API:
+     Formatting & matching:
+       (set-platform! plat) (is-apple?) ; plat: :apple | :other | nil
+       (aria-keyshortcuts shortcut & [apple?]) (format-shortcut shortcut & [apple?])
+       (matched-shortcut ev shortcut & [apple?]) (matches-shortcut? ev shortcut & [apple?])
+       (has-command-modifier? keys) (is-typing-in? target)
+       (shortcut-order layer find-layer-fn persistent-fn) (shortcut-allowed? order blocking)
+     Registry (`ShortcutsRegistry`, plus `global-shortcuts`):
+       (create-shortcuts) (destroy-shortcuts! reg)
+       (register-shortcut! [reg] keys handler & [opts])
+         opts: :scope, :when, :layer, :allow-in-input (:modifier | true | false), :repeat?, :description
+       (list-shortcuts [reg]) (set-scope! [reg] scope active?) (scope-active? [reg] scope)
+
+   Usage (standalone or inside `:create` with `:on-destroy`):
+     (let [unreg (shortcuts/register-shortcut! \"mod+k\" #(open-palette! %)
+                   {:description \"Open command palette\"})]
+       ((:on-destroy ctx) unreg))"
   (:require
     [clojure.string :as str]
     [shadow.cljs.modern :as modern]
@@ -187,7 +204,7 @@
   (boolean (re-find #"(^|\+)(Meta|Control|Alt)(\+|$)" (aria-keys-one (str keys) true))))
 
 ;; ============================================================================
-;; 2. Typing Context & Layer Ordering (`shortcut-order.ts`)
+;; 2. Typing Context & Layer Ordering
 ;; ============================================================================
 
 (def ^:private non-text-input-re #"^(button|checkbox|radio|submit|reset|range|color|file|image)$")
@@ -224,7 +241,7 @@
        (or (nil? blocking-order) (>= order blocking-order))))
 
 ;; ============================================================================
-;; 3. Layer- & Scope-Aware Shortcuts Registry (`create-shortcuts.ts`)
+;; 3. Layer- & Scope-Aware Shortcuts Registry
 ;; ============================================================================
 
 (defn- entry-keys [entry]

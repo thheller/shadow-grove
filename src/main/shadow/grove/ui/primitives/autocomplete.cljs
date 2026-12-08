@@ -1,8 +1,51 @@
 (ns shadow.grove.ui.primitives.autocomplete
-  "Accessible Autocomplete primitive (`role=\"combobox\"` / `role=\"listbox\"` / `role=\"option\"`).
-   Free-text `:value` bound directly to `:input` with suggestion filtering,
-   optional `:inline-complete?` typeahead completion, `:open-on-focus?`, `:submit-on-select?`,
-   `:inline?` or anchored Top-Layer popup `:content`, `:trigger`, `:clear`, `:empty`, and `:arrow`."
+  "Accessible Autocomplete primitive (`role=\"combobox\"` / `role=\"listbox\"` / `role=\"option\"`)
+   with free-text `:value`, suggestion filtering, optional inline completion, and popup or inline list.
+
+   Exports: `primitive` (`::autocomplete`).
+
+   Options:
+   - Static (`ui/use`): `:id`, `:default-open?` (`false`, or `true` when `:inline?`),
+     `:default-value` (`\"\"`), `:default-payload`, `:initial-focus`, `:final-focus` (`:trigger`),
+     `:outside-press`, `:modal?`, `:trap-focus?`, `:positioned?`, `:on-open-change`,
+     `:on-value-change`, `:on-value-commit`, `:on-submit`, `:on-dismiss-attempt`.
+   - Synced (`ui/sync!`): `:open?`, `:value` (controlled), `:inline?` (`false`), `:filter`
+     (`:contains` | `:starts-with` | `:fuzzy` | `:none` | fn), `:inline-complete?` (`false`),
+     `:auto-highlight?` (`false`), `:open-on-focus?` (`false`), `:submit-on-select?` (`false`),
+     `:disabled?`, `:read-only?`, `:required?` (`false`), `:name`, `:form`, `:loop?` (`true`),
+     `:anchor`, `:side` (`:bottom`), `:align` (`:start`), `:side-offset`, `:align-offset`,
+     `:collision-padding`, `:arrow-padding`, `:close-on-anchor-hidden?` (`true`), `:dismissible?` (`true`).
+
+   Slots & Props:
+   - `:root` (`data-open`/`data-closed`, `data-disabled`, `data-inline`), `:label` (`:for` -> `:input`).
+   - `:input` (`role=\"combobox\"`, `aria-autocomplete`, `aria-expanded`, `aria-controls`,
+     `aria-activedescendant`, `data-open`/`data-closed`, `data-disabled`), `:trigger`.
+   - `:clear` (`ui/when-present`, `:keep-mounted?`), `:empty` (`ui/when-present`, `:keep-mounted?`, `data-empty`).
+   - `:content` (`ui/when-present`, props `:keep-mounted?`, `:anchor`, `:side`, `:align`, `:side-offset`,
+     `:align-offset`, `:collision-padding`, `:arrow-padding`) — `data-open`/`data-closed`, `data-side`,
+     `data-align`, `data-starting-style`/`data-ending-style`; `--available-width`, `--available-height`,
+     `--anchor-width`, `--anchor-height`, `--transform-origin`, `--arrow-offset`.
+   - `:list` (`role=\"listbox\"`), `:item` (keyed `:value`/`:id`/`:index`, props `:label`, `:disabled?`;
+     `role=\"option\"`, `aria-selected`, `hidden`, `data-highlighted`, `data-disabled`),
+     `:arrow` (`aria-hidden=\"true\"`, `data-side`, `data-align`, `--arrow-offset`).
+
+   Events: `::autocomplete/value-change`, `::autocomplete/open-change`,
+   `::autocomplete/value-commit`, `::autocomplete/submit` (`{:value :reason :source}`),
+   `::autocomplete/dismiss-attempt` (`{:reason}`).
+
+   Example:
+   ```clojure
+   (defc search-box [q]
+     (ref ac (ui/use autocomplete/primitive {:open-on-focus? true}))
+     (hook (ui/sync! ac {:value q}))
+     (render
+       (<< [:div {:ui/part [ac :root]}
+            [:input {:ui/part [ac :input]}]
+            (ui/when-present [ac :content]
+              (<< [:div {:ui/part [ac :content]}
+                   [:ul {:ui/part [ac :list]}
+                    [:li {:ui/part [ac :item {:value \"clj\"}]} \"Clojure\"]]]))])))
+   ```"
   (:require
     [clojure.string :as str]
     [shadow.cljs.modern :as modern]

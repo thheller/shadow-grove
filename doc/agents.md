@@ -4,7 +4,7 @@
 
 ## Recommended Setup: Lean `AGENTS.md` + `shadow-grove` Skill
 
-Based on side-by-side evaluations of `shadow-stack-mvp` apps, pairing a **short `AGENTS.md`** with the **progressive-disclosure `shadow-grove` skill** yields the best balance of 100% SDK coverage, jar-readiness (agents only need to inspect `.cljs` source on disk or in the Maven jar), and minimal context overhead.
+Pairing a **short `AGENTS.md`** with the **progressive-disclosure `shadow-grove` skill** keeps per-turn context small while guiding agents to inspect the exact `ns` docstrings shipped inside the `shadow-grove` dependency (Maven jar or `:local/root`).
 
 ### 1. Install the `shadow-grove` Skill
 
@@ -27,8 +27,8 @@ cp -r /path/to/shadow-grove/.agents/skills/shadow-grove ~/.agents/skills/
 
 - This frontend uses **shadow-cljs**, **shadow-grove** (`defc`, KV tables, `deftx`, `<<`), and **shadow-css** (`css`).
 - **UI Primitives & Behaviors (`shadow.grove.ui`)**: Always load the `shadow-grove` skill and use the built-in `shadow.grove.ui.primitives.*` primitives and `shadow.grove.ui.behavior.*` behaviors instead of hand-rolling WAI-ARIA attributes, keyboard navigation, roving focus, Top-Layer overlays, positioning, drag/reorder, inline editing, or exit animations.
-- Inspect exact slot names, options, and default event keywords directly from the `shadow-grove` dependency source (`deps.edn` `:local/root` or jar via `clojure -Spath` + `unzip -p <jar> shadow/grove/ui/...`).
-- After UI changes, verify the build compiles with 0 warnings and spot-check keyboard navigation, focus restoration, overlays, and browser console errors.
+- Every `shadow.grove.ui.{primitives,behavior}.*` file documents its exports, options, slots/part-props, events, and a minimal example in its top `ns` docstring. Inspect all needed headers in one batch command via `clojure -Spath` (jar `unzip -p` or `:local/root` `cat`) before writing UI code.
+- After UI changes, verify the build compiles with 0 warnings and clean Closure `:advanced` output.
 ```
 
 ---
@@ -37,20 +37,20 @@ cp -r /path/to/shadow-grove/.agents/skills/shadow-grove ~/.agents/skills/
 
 If your agent harness only loads `AGENTS.md` (without Agent Skills support), paste the self-contained block below into your project's `AGENTS.md`:
 
-```markdown
+````markdown
 ## Shadow-Grove & `shadow.grove.ui` Reference
 
 This frontend uses **shadow-cljs**, **shadow-grove**, and **shadow-css**.
 
 ### Build & Verification
 - Full CSS + JS release build: `clojure -M:dev:release` (adjust to your project's build command).
-- Verify 0 compiler/CSS warnings and check interactive keyboard, focus, and overlay behavior in a browser after UI changes.
+- Verify 0 compiler/CSS warnings and clean Closure `:advanced` compilation.
 
 ### Shadow-Grove Essentials
 - Components use `(defc ui-name [args] ...)` with ordered slots (`ref`, `bind`, `hook`, `event`, `render`). `<<` compiles hiccup fragments; wrap nested conditionals (`when`, `if`, `let`) in `(<< ...)`. Invoke child components as function calls `(ui-child id)`, never `[ui-child id]`.
 - Store application state in KV tables (`sg/add-kv-table`, `sg/kv-init`, `kv/merge-seq`), read with `(sg/kv-lookup :table k ...)` / `(sg/kv-lookups :table ids)` / `(sg/query ...)`, update via pure `(deftx name! [...] [tx-env ev e] ...)`, and queue async side effects with `(sg/queue-fx tx-env :fx-key data)`.
 - Render keyed lists with `(sg/each coll :key-fn [item] (<< ...))` or `(sg/simple-seq ids ui-item)`.
-- Style with `(css :flex :gap-2 {:background "#fff"} ["&[data-open]" {:opacity "1"}])`. `shadow/grove/ui/base.css` (`@layer ui-sdk`) is automatically included by `shadow-css` when `shadow.grove.ui` is required.
+- Style with `(css :flex :gap-2 {:background "#fff"} ["&[data-open]" {:opacity "1"}])`. `shadow/grove/ui/base.css` (`@layer ui-sdk`) is automatically included by `shadow-css` via the jar's `shadow-css-index.edn` whenever `shadow.grove.ui` is required.
 
 ### Headless UI Primitives & Behaviors (`shadow.grove.ui`)
 
@@ -90,14 +90,26 @@ Core adapter pattern:
 Key rules:
 - Never put a raw DOM `:id` attribute on an element with `:ui/part` / `:ui/parts`; pass `{:id "prefix"}` to `ui/use` or `{:dom-id "exact"}` in `:ui/part` props instead.
 - Do not duplicate dynamic ARIA/hidden attrs managed by a primitive (`:aria-expanded`, `:aria-selected`, `:aria-checked`, `:hidden`, `:tabindex`). Style states in `shadow-css` via `&[data-open]`, `&[data-checked]`, `&[data-indeterminate]`, `&[data-selected]`, `&[data-highlighted]`, `&[data-disabled]`, `&[data-pending]`, `&[data-starting-style]`, `&[data-ending-style]`, and CSS vars (`--slider-percent`, `--indicator-left`, `--indicator-width`, `--panel-height`, `--anchor-width`, `--available-height`, `--transform-origin`, `--arrow-offset`).
-- Imperative controls work on handles: `ui/open!`, `ui/close!`, `ui/toggle!`, `ui/set-checked!`, `ui/set-value!`, `ui/commit!`, `ui/cancel!`, `ui/canceled?`.
+- Imperative controls work on handles: `ui/open?`, `ui/open!`, `ui/close!`, `ui/toggle!`, `ui/checked?`, `ui/set-checked!`, `ui/value`, `ui/set-value!`, `ui/commit!`, `ui/cancel!`, `ui/canceled?`.
+- Part-key prop conventions: `tabs`, `segmented-control`, `radio`, `select`, `listbox`, `combobox`, `autocomplete` key items via `:value`; `toolbar`, `collapsible/accordion-primitive`, `toast` use `:id`; `checkbox`/`toggle` groups use `{:group grp :value k}` (or `{:group grp :parent? true}` on Select All).
 
 Available primitives (`shadow.grove.ui.primitives.*`):
 - `button` (`primitive`, `wait-until!`, `set-pending!`), `toolbar` (`primitive`, `focus!`), `switch` (`primitive`), `checkbox` (`primitive`, `group-primitive`), `toggle` (`primitive`, `group-primitive`), `radio` (`primitive`), `segmented-control` (`primitive`), `tabs` (`primitive`), `collapsible` (`primitive`, `accordion-primitive`), `slider` (`primitive`), `number-input` (`primitive`), `dialog` (`primitive`, `alert-primitive`, `drawer-primitive`), `popover` (`primitive`, `tooltip-primitive`), `select` (`primitive`), `listbox` (`primitive`), `combobox` (`primitive`), `autocomplete` (`primitive`), `field` (`primitive`, `fieldset-primitive`), `toast` (`create-toast-manager`, `add!`, `dismiss!`, `viewport-primitive`).
 
-Available composable behaviors (`shadow.grove.ui.behavior.*`) — compose with `shadow.grove.ui.store/define-primitive` (use `store/by-value` in `:selects` for composite vector/map keys) when no pre-built primitive exists:
+Available behaviors (`shadow.grove.ui.behavior.*`) — compose via `shadow.grove.ui.store/define-primitive`:
 - `roving`, `focus`, `pointer`, `gesture`, `area`, `viewport`, `layers`, `popup`, `preview`, `listbox`, `selection`, `tree`, `repeat`, `undo`, `text`, `shortcuts`, `dnd`, `reorder`, `tree_reorder`, `transfer`, `move`, `resize`, `spans`, `swipe_actions`, `connect`, `virtualizer`, `stick_to_bottom`, `scroll_picker`, `inline_edit`, `async_options`, `preferences`, `mobile`.
+- Custom primitive rules: `store/default-part-key` reads `:id`, `:value`, or `:index` (NOT `:key`); wrap composite `:selects` values in `(store/by-value (fn [part] [k nil]))`; use `store/store-set!` for ephemeral state, `(:change ctx)` for controllable state, and `((:emit-event ctx) {:e ::ev :e/bubble? false} payload dom-ev)` for custom actions; note `behavior/roving` uses `shadow.grove.ui.protocols` (`p/-roving-*`), while `reorder`/`inline_edit` expose direct wrapper fns (`reorder/reorder-*`, `inline-edit/edit-*`).
 
-Inspecting exact APIs:
-- Read `shadow/grove/ui/primitives/<name>.cljs` or `shadow/grove/ui/behavior/<name>.cljs` directly from the `shadow-grove` dependency (via `:local/root` on disk, or `clojure -Spath | tr ':' '\n' | grep shadow-grove` + `unzip -p <jar> ...`) whenever you need exact slot names, option keys, or default event keywords.
+Inspect API headers in one batch command before writing UI code:
+```bash
+SRC=$(clojure -Spath | tr ':' '\n' | grep -E 'shadow-grove[^/]*\.jar$|shadow-grove/src/main$' | head -n1)
+for f in primitives/tabs primitives/dialog behavior/reorder; do
+  echo "=== $f ==="
+  if [ -f "$SRC" ]; then
+    unzip -p "$SRC" "shadow/grove/ui/${f}.cljs"
+  else
+    cat "$SRC/shadow/grove/ui/${f}.cljs"
+  fi | awk 'NR==1{print;next} /^  (\(:require|\(:refer-clojure|\{:shadow)|^\(def/{exit} {print}'
+done
 ```
+````

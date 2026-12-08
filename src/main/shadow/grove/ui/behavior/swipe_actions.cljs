@@ -1,7 +1,27 @@
 (ns shadow.grove.ui.behavior.swipe-actions
   "Mobile/list-row swipe-to-reveal actions with velocity flick, rubber-band resistance,
    optional full-swipe trigger, outside-press dismiss, and keyboard arrow support.
-   Ported from `@ui-sdk/core` `foundation/direct-manipulation/swipe-actions.ts`."
+
+   Public API:
+     (create-swipe-actions ctx opts) -> SwipeActionsBehavior
+       opts: :key (:swipe-open), :draft (:swipe-draft), :disabled?, :full-swipe (0.6), :on-full-swipe
+     (swipe-open s) (swipe-offset s st k)
+     (swipe-content-attrs s st k) (swipe-actions-attrs s st k side) ; side :start | :end
+     (swipe-bind-row s el k) (swipe-bind-actions s el k side)
+     (swipe-show! s k side & [{:keys [focus?]}]) (swipe-close! s & [{:keys [focus?]}])
+     (swipe-pointerdown! s ev k el) (swipe-keydown! s ev k)
+
+   Usage in `store/define-primitive`:
+     :live #{:swipe-draft}
+     :api (fn [ctx] (swipe/create-swipe-actions ctx {:on-full-swipe #(...)}))
+     :slots {:row     {:bind (fn [el {:keys [api key]}] (swipe/swipe-bind-row api el key))}
+             :content {:attrs (fn [st {:keys [api key]}] (swipe/swipe-content-attrs api st key))
+                       :on {:pointerdown (fn [ev {:keys [api key el]}]
+                                           (swipe/swipe-pointerdown! api ev key el))}}
+             :actions {:attrs (fn [st {:keys [api props]}]
+                                (swipe/swipe-actions-attrs api st (:row props) (:side props)))
+                       :bind (fn [el {:keys [api props]}]
+                               (swipe/swipe-bind-actions api el (:row props) (:side props)))}}"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.behavior.gesture :as gesture]

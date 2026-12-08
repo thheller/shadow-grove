@@ -1,7 +1,23 @@
 (ns shadow.grove.ui.behavior.undo
   "Snapshot undo/redo stack with optional time-windowed edit grouping.
-   Ported from `@ui-sdk/core` `foundation/kernel/undo-stack.ts`.
-   Pure CLJS — runs in both Node and browser environments."
+   Pure CLJS — runs in both Node and browser environments.
+
+   Public API:
+     (create-undo-stack initial & [opts]) -> UndoStack (implements `p/IUndoStack`)
+       opts: map `{:limit 100 :group-delay 500}` or zero-arg fn returning that map
+     Protocol methods (`shadow.grove.ui.protocols`):
+       (p/-undo-record! s state {:keys [group time]}) (p/-undo-seal! s)
+       (p/-undo! s) (p/-redo! s) (p/-can-undo? s) (p/-can-redo? s)
+       (p/-undo-map! s f) (p/-undo-reset! s state)
+     Wrapper fns:
+       (record! s state & [opts]) (seal! s) (undo! s) (redo! s)
+       (can-undo? s) (can-redo? s) (map-entries! s f) (reset! s state)
+
+   Usage (standalone or inside `store/define-primitive`):
+     :api (fn [ctx] (undo/create-undo-stack (:value (store/store-get (:store ctx)))))
+     :slots {:undo-btn {:press (fn [{:keys [api store]} _]
+                                 (when-let [prev (p/-undo! api)]
+                                   (store/store-set! store {:value prev})))}}"
   (:refer-clojure :exclude [reset!])
   (:require
     [shadow.cljs.modern :as modern]

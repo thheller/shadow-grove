@@ -1,7 +1,25 @@
 (ns shadow.grove.ui.behavior.preferences
-  "Persistent value storage (localStorage, sessionStorage, cookies), typed user preferences,
+  "Persistent value storage (localStorage, sessionStorage, cookies), typed preferences,
    pre-paint preference scripts, color-scheme tracking, and pointer/hover capability detection.
-   Ported from `@ui-sdk/core` `foundation/{storage/storage,preferences/{preference,color-scheme,pointer-kind}}`."
+
+   Exports:
+   - Storage (`ValueStorage`): `create-local-storage` [id], `create-session-storage` [id],
+     `create-cookie-storage` ([id] / [id opts]), `storage-available?`, `storage-get`,
+     `storage-set!`, `storage-remove!`, `storage-subscribe`, `storage-script`.
+   - Typed preference (`Preference`): `(create-preference opts)` (`:attribute :values
+     :default-value :global? :storage :on-value-change`), `pref-get`, `pref-set!`,
+     `pref-subscribe`, `pref-follow` [p st key], `preferences-script` [prefs].
+   - Color scheme (`ColorScheme`): `(create-color-scheme opts?)` (`:initial :default-value
+     :global? :storage :view :on-value-change :on-system-value-change`), `color-scheme-of`,
+     `color-scheme-get`, `color-scheme-set!`, `color-scheme-subscribe`, `color-scheme-follow`.
+   - Pointer kind (`PointerKind`): `(create-pointer-kind opts?)` (`:initial :view`),
+     `pointer-kind-of`, `pointer-kind-get`, `pointer-kind-subscribe`, `pointer-kind-follow`.
+   - Store helper: `follow-in-store!` [get-fn subscribe-fn st state-key].
+
+   Usage (standalone or primitive `:bind`):
+     (def theme (prefs/create-color-scheme {:storage (prefs/create-local-storage \"theme\") :global? true}))
+     ;; In primitive slot `:bind`:
+     (fn [_ {:keys [store]}] (prefs/color-scheme-follow theme store :theme))"
   (:require
     [clojure.string :as str]
     [shadow.cljs.modern :as modern]
@@ -12,7 +30,7 @@
   (boolean (and (exists? js/window) (exists? js/document))))
 
 ;; ============================================================================
-;; 1. Storage Adapters (`foundation/storage/storage.ts`)
+;; 1. Storage Adapters
 ;; ============================================================================
 
 (def ^:private read-saved-js
@@ -219,7 +237,7 @@
 (defn storage-script [^ValueStorage s opts] (.script s opts))
 
 ;; ============================================================================
-;; 2. Typed Preference (`foundation/preferences/preference.ts`)
+;; 2. Typed Preference
 ;; ============================================================================
 
 (defn follow-in-store!
@@ -416,7 +434,7 @@
          read-saved-js "," (js-literal rows) ")")))
 
 ;; ============================================================================
-;; 3. Color Scheme (`foundation/preferences/color-scheme.ts`)
+;; 3. Color Scheme
 ;; ============================================================================
 
 (defonce ^:private color-scheme-media (js/WeakMap.))
@@ -569,7 +587,7 @@
 (defn color-scheme-follow [^ColorScheme cs st state-key] (.follow cs st state-key))
 
 ;; ============================================================================
-;; 4. Pointer Kind (`foundation/preferences/pointer-kind.ts`)
+;; 4. Pointer Kind
 ;; ============================================================================
 
 (def ^:private pointer-features

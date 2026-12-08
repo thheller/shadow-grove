@@ -1,7 +1,21 @@
 (ns shadow.grove.ui.behavior.dnd
   "Shared drag-and-drop building blocks: edge auto-scrolling, floating drag previews,
    controlled-value draft settling, and draft-move coordination.
-   Ported from `@ui-sdk/core` `foundation/drag-and-drop/{auto-scroll,drag-preview,draft-move}`."
+
+   Exports:
+   - `settle-draft`: alias to `store/settle-draft`.
+   - Auto-scroll: `(create-auto-scroll opts?)` (`:edge` 48, `:speed` 18, `:ignore`, `:on-scroll`),
+     `auto-scroll-update!` [as x y], `auto-scroll-stop!` [as], `edge-scroll-velocity`.
+   - Drag preview: `(bind-drag-preview! el {:keys [x y]})` -> `DragPreview`,
+     `preview-el` [dp], `preview-move!` [dp x y], `preview-remove!` [dp].
+   - Draft move coordinator: `(create-draft-move opts)` (`:store :draft :value :shown
+     :same? :rebase :commit :say :element :on-destroy`) used by reorder/transfer behaviors.
+
+   Usage (standalone preview + auto-scroll inside pointer drag):
+     (let [dp (dnd/bind-drag-preview! el {:x start-x :y start-y})
+           sc (dnd/create-auto-scroll {:ignore #(dnd/preview-el dp)})]
+       ;; on move: (dnd/preview-move! dp x y) (dnd/auto-scroll-update! sc x y)
+       ;; on end:  (dnd/auto-scroll-stop! sc) (dnd/preview-remove! dp))"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.behavior.focus :as focus]
@@ -13,7 +27,7 @@
   store/settle-draft)
 
 ;; ============================================================================
-;; 1. Edge Auto-Scroll (`foundation/drag-and-drop/auto-scroll.ts`)
+;; 1. Edge Auto-Scroll
 ;; ============================================================================
 
 (def ^:private scroll-overflow-re #"auto|scroll|overlay")
@@ -148,7 +162,7 @@
 (defn auto-scroll-stop! [^AutoScroll as] (.stop! as))
 
 ;; ============================================================================
-;; 2. Floating Drag Preview (`foundation/drag-and-drop/drag-preview.ts`)
+;; 2. Floating Drag Preview
 ;; ============================================================================
 
 (def ^:private preview-kept-props
@@ -226,7 +240,7 @@
 (defn preview-remove! [^DragPreview dp] (.remove! dp))
 
 ;; ============================================================================
-;; 3. Shared Draft Move Coordinator (`foundation/drag-and-drop/draft-move.ts`)
+;; 3. Shared Draft Move Coordinator
 ;; ============================================================================
 
 (modern/defclass DraftMove

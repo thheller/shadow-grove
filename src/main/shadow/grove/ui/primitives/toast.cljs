@@ -1,7 +1,41 @@
 (ns shadow.grove.ui.primitives.toast
-  "Persistent Top-Layer Toast store & viewport primitive.
-   Composes `layers/bind-persistent-layer!` so toasts remain visible and clickable ABOVE
-   open modal Dialogs and Drawers without fighting z-index or inert backdrops."
+  "Persistent Top-Layer toast notification store and viewport primitive (`role=\"region\"` /
+   `role=\"status\"` / `role=\"alert\"`) that stays above modals and pauses timers on hover/focus.
+
+   Exports:
+   - `create-toast-manager` — creates a reactive `ToastManager` (`IDeref` + `IWatchable`).
+   - `add!`, `dismiss!`, `clear!`, `pause-all!`, `resume-all!`, `remaining-ms` — store ops.
+   - `viewport-primitive` — `define-primitive` spec (`::toast`).
+
+   Options:
+   - `create-toast-manager`: `{:limit 5 :default-duration 4000}`. `add!` accepts `{:id :title
+     :description :tone :duration}` (`:tone` default `:info`; non-finite/`:duration nil` stays).
+   - `viewport-primitive` (`ui/use` / `ui/sync!`): `:manager` (`ToastManager` instance).
+
+   Slots & Props:
+   - `:viewport` — Top-Layer container (`role=\"region\"`, `aria-label=\"Notifications\"`,
+     `aria-live=\"polite\"`, `data-paused`).
+   - `:item` (`{:id tid :tone kw}`) — toast item (`role=\"alert\"` + `aria-live=\"assertive\"`
+     for `:danger`/`:error`, else `role=\"status\"` + `aria-live=\"polite\"`, `data-tone`).
+   - `:close` (`{:id tid :on-dismiss fn-or-ev}`) — dismiss button (`type=\"button\"`,
+     `aria-label=\"Dismiss notification\"`).
+   - No `ui/when-present` slots; no CSS custom vars.
+
+   Events:
+   - Pressing `:close` without `:on-dismiss` emits non-bubbling `::dismiss` with `{:id tid}`.
+     If `:on-dismiss` is a keyword/map, emits it with `{:id tid}`; if a fn, calls `(f env)`.
+
+   Example:
+     (defc toast-region [^:stable mgr]
+       (ref vp (ui/use toast/viewport-primitive {:manager mgr}))
+       (bind items (sg/watch mgr))
+       (event ::toast/dismiss [_ {:keys [id]} _] (toast/dismiss! mgr id))
+       (render
+         (<< [:div {:ui/part [vp :viewport]}
+              (sg/each items :id [{:keys [id title tone]}]
+                (<< [:div {:ui/part [vp :item {:id id :tone tone}]}
+                     [:span title]
+                     [:button {:ui/part [vp :close {:id id}]} \"×\"]]))])))"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.behavior.layers :as layers]

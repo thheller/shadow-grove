@@ -1,8 +1,15 @@
 (ns shadow.grove.ui.math
-  "Pure CLJS behavioral algorithms (see doc/ui-sdk.md).
-   Ported from `@ui-sdk/core` `foundation/{focus,number,selection,text,popups/position}`:
-   roving focus navigation, decimal-safe numeric/slider snapping, persistent selection ranges,
-   diacritic-folded fuzzy/typeahead matching, and popup anchor placement/collision math."
+  "Pure CLJS behavioral algorithms for UI primitives and behaviors:
+   - Roving focus & collection navigation: `step-for`, `move-index`, `roving-stop`, `field-keeps-key?`
+   - Numbers, stepping & slider geometry: `clamp`, `decimal-places`, `round-to`,
+     `snap-value`, `on-grid`, `value->percent`, `percent->value`, `format-number`
+   - Selection model: `toggle-key`, `range-selection`, `toggle-all`
+   - Text normalization & fuzzy/typeahead matching: `fold-text`, `fuzzy-score`,
+     `match-query`, `typeahead-scan`
+   - Popup placement & viewport math: `physical-side`, `physical-align`, `compute-placement`,
+     `viewport-to-canvas`, `viewport-to-screen`, `viewport-visible`, `viewport-zoom-to`,
+     `viewport-fit`, `viewport-reveal-delta`, `viewport-clamp-bounds`,
+     `viewport-normalized`, `viewport-center-on-fraction`."
   (:require
     [clojure.string :as str]))
 

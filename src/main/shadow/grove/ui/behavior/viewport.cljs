@@ -1,11 +1,32 @@
 (ns shadow.grove.ui.behavior.viewport
-  "Pan and zoom viewport behavior for infinite canvases and bounded media frames.
-   Ported from `@ui-sdk/core` `foundation/canvas/viewport.ts`:
-   - Keeps `{:x :y :zoom}` in a `:live` store key so 60fps pan/pinch/wheel causes 0 re-renders
-   - Single-pointer drag panning + two-finger touch pinch-zoom with seamless 2->1 finger handoff
-   - Optional `:clamp` hook and `:can-pan?` predicate for bounded media viewports
-   - Wheel pan/zoom, keyboard `+`/`-`/`0` zoom with ARIA live announcements, `fit!`, `reveal!`,
-     `bind-pan!` (Space / middle-button drag), and `bind-findable!` (Ctrl+F scroll-to-pan)."
+  "Pan and zoom viewport behavior for infinite canvases and bounded media frames: keeps
+   `{:x :y :zoom}` in a `:live` store key, supports pointer drag, 2-finger pinch-zoom, wheel
+   pan/zoom, Space/middle-button pan, keyboard zoom, and find-in-page scroll-to-pan.
+
+   Public API:
+     (create-viewport ctx opts) -> ViewportBehavior (implements `p/IViewport`)
+       opts: :key (:viewport), :surface, :set, :min-zoom (0.1), :max-zoom (4.0),
+             :clamp, :can-pan?, :message, :on-panning-change
+     Protocol methods (`shadow.grove.ui.protocols`):
+       (p/-viewport-get vp) (p/-viewport-set! vp next-vp details)
+       (p/-viewport-pan-by! vp dx dy details) (p/-viewport-zoom-to! vp zoom at details)
+       (p/-viewport-zoom-by! vp factor at details) (p/-viewport-fit! vp rect fit-opts details)
+       (p/-viewport-reveal! vp rect reveal-opts details) (p/-viewport-to-canvas vp cx cy)
+       (p/-viewport-to-screen vp pt) (p/-viewport-visible vp) (p/-viewport-style vp state)
+     Wrappers & binders:
+       (get-viewport vp) (set-viewport! vp v & [details]) (pan-by! vp dx dy & [d])
+       (zoom-to! vp z & [at d]) (zoom-by! vp f & [at d]) (fit! vp r & [o d]) (reveal! vp r & [o d])
+       (to-canvas vp x y) (to-screen vp pt) (rect-of vp el) (visible vp) (style vp st)
+       (wheel! vp ev) (pointerdown! vp ev) (keydown! vp ev & [at])
+       (bind-pan! vp el) (bind-findable! vp el)
+     Helpers: findable-rest takes-space-selector wheel-unit points-center points-distance
+
+   Usage in `store/define-primitive`:
+     :live #{:viewport}
+     :api (fn [ctx] (viewport/create-viewport ctx {:surface #((:element ctx) :surface)}))
+     :slots {:surface {:on {:pointerdown (fn [ev {:keys [api]}] (viewport/pointerdown! api ev))
+                            :wheel (fn [ev {:keys [api]}] (viewport/wheel! api ev))}}
+             :content {:live (fn [st {:keys [api]}] {:style (p/-viewport-style api st)})}}"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.behavior.pointer :as pointer]

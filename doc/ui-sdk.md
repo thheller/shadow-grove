@@ -312,6 +312,30 @@ Every slot function receives `part`:
 | `platform/{announce,button}.ts`, `forms/form.ts` | `shadow.grove.ui.dom` | `announce!`, `prepare-announcements!`, `button-element*`, `watch-form-disabled!`. |
 | `@ui-sdk/react` (`preview`/`view`/`handOver`/`keep`/`asChild`) & `@ui-sdk/web` (Custom Elements) | `shadow.grove.ui` (`.cljs`) | Replaced entirely by Shadow-Grove `IRefInit`/`IRefDidUpdate`/`IRefDestroy`/`IDeref`/`IWatchable` + `:ui/part`/`:ui/parts` custom attributes. |
 
+### 4.1b Primitives Mapping
+
+| `@ui-sdk/core` (`dist/components/...`) | `shadow.grove.ui.primitives.*` | Exports / Notes |
+| --- | --- | --- |
+| `autocomplete/autocomplete.ts` | `autocomplete` | `primitive` |
+| `button/button.ts` | `button` | `primitive`, `wait-until!`, `set-pending!`, `pending?` |
+| `checkbox/checkbox.ts`, `checkbox/checkbox-group.ts` | `checkbox` | `primitive`, `group-primitive` |
+| `collapsible/collapsible.ts`, `accordion/accordion.ts` | `collapsible` | `primitive`, `accordion-primitive` |
+| `combobox/combobox.ts` | `combobox` | `primitive` |
+| `dialog/dialog.ts`, `dialog/alert-dialog.ts`, `drawer/drawer.ts` | `dialog` | `primitive`, `alert-primitive`, `drawer-primitive` |
+| `field/field.ts`, `field/fieldset.ts` | `field` | `primitive`, `fieldset-primitive` |
+| `listbox/listbox.ts` | `listbox` | `primitive` |
+| `number-input/number-input.ts` | `number-input` | `primitive` |
+| `popover/popover.ts`, `tooltip/tooltip.ts` | `popover` | `primitive`, `tooltip-primitive` |
+| `radio/radio.ts` | `radio` | `primitive` |
+| `segmented-control/segmented-control.ts` | `segmented-control` | `primitive` |
+| `select/select.ts` | `select` | `primitive` |
+| `slider/slider.ts` | `slider` | `primitive` |
+| `switch/switch.ts` | `switch` | `primitive` |
+| `tabs/tabs.ts` | `tabs` | `primitive` |
+| `toast/toast.ts` | `toast` | `create-toast-manager`, `add!`, `dismiss!`, `clear!`, `pause-all!`, `resume-all!`, `viewport-primitive` |
+| `toggle/toggle.ts`, `toggle/toggle-group.ts` | `toggle` | `primitive`, `group-primitive` |
+| `toolbar/toolbar.ts` | `toolbar` | `primitive`, `focus!` |
+
 ### 4.2 TS-to-CLJS Translation Cheat-Sheet
 
 When reading a primitive under `node_modules/@ui-sdk/core/dist/components/<name>/`:

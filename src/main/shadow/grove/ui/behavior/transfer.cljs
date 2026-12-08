@@ -1,6 +1,25 @@
 (ns shadow.grove.ui.behavior.transfer
-  "Cross-list (kanban / dual-list) drag-and-drop & keyboard item transfer behavior.
-   Ported from `@ui-sdk/core` `foundation/drag-and-drop/transfer.ts`."
+  "Cross-list (kanban / dual-list) drag-and-drop and keyboard item transfer behavior.
+   Tracks live drag/keyboard move drafts and commits updated `{list-key -> [item-keys ...]}` maps.
+
+   Public API:
+     Pure helpers: (list-with lists k) (transferred lists k target-list idx) (transfer-message ctx)
+     Controller: (create-transfer ctx opts) -> TransferBehavior
+       opts: :key (:lists), :draft (:transfer-draft), :set, :order, :accepts?, :disabled?,
+             :label, :list-label, :message, :auto-scroll
+     (transfer-bind-list t el lst) (transfer-bind-item t el k)
+     (transfer-lists t st) (transfer-moving? t st k) (transfer-dragging? t st k)
+     (transfer-keydown! t ev k) (transfer-pointerdown! t ev k)
+     (transfer-grab! t k) (transfer-move-to! t lst idx) (transfer-drop! t & [ev])
+     (transfer-cancel! t) (transfer-move! t k lst idx)
+
+   Usage in `store/define-primitive`:
+     :live #{:transfer-draft}
+     :api (fn [ctx] (transfer/create-transfer ctx {:key :lists :set #(...)}))
+     :slots {:list {:bind (fn [el {:keys [api key]}] (transfer/transfer-bind-list api el key))}
+             :item {:bind (fn [el {:keys [api key]}] (transfer/transfer-bind-item api el key))
+                    :on {:pointerdown (fn [ev {:keys [api key]}] (transfer/transfer-pointerdown! api ev key))
+                         :keydown (fn [ev {:keys [api key]}] (transfer/transfer-keydown! api ev key))}}}"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.behavior.dnd :as dnd]

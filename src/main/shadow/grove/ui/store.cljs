@@ -1,12 +1,23 @@
 (ns shadow.grove.ui.store
-  "CLJS behavioral primitive kernel (see doc/ui-sdk.md).
-   Ported from `@ui-sdk/core` `foundation/kernel/{primitive,store,selects,change,part,details,attrs}`:
-   - `define-primitive`, `create-instance`, `sync-options!`, `sync-dynamic-options!`, `destroy-instance!`
-   - Reactive `Store` and `Instance` compiled as ES6 classes via `shadow.cljs.modern/defclass` (zero per-instance atoms)
-   - `:live` key separation (`renders` vs `writes`) & O(1) `:selects` fanout
-   - Controlled vs uncontrolled change/commit pipeline passing immutable `env` first, with cancelable details & reentrancy guards
-   - Pure `compose-slot` combinator for extending reusable slot specs
-   - ID reference aliasing & author-owned attribute yielding."
+  "CLJS behavioral primitive kernel and reactive store.
+
+   Defining Custom Primitives (`define-primitive`):
+   - Spec keys: `:name`, `:state` `(fn [opts] map)`, `:sync` `(fn [state opts] patch)`,
+     `:live` (set of high-frequency keys skipped by component watches), `:controlled` (set),
+     `:api` `(fn [ctx] controller)`, `:slots` `{slot-kw slot-spec}`, `:event-ns`, `:dev-warn`.
+   - `ctx` passed to `:api`: `:id`, `:name`, `:name-str`, `:event-ns`, `:env`, `:store`,
+     `:options`, `:on-options`, `:on-destroy`, `:parts`, `:element`, `:props`,
+     `:destroying?`, `:emit-event`, `:swap-cancel!`, `:warn`, `:change`, `:commit`, `:dispatch`.
+   - Slot spec keys: `:role` (or fn + `:roles`), `:focus`, `:keys`, `:state`, `:attrs`,
+     `:live`, `:selects`, `:bind`, `:on`, `:press`, `:present`.
+   - Part keys: `pctx` includes `:key` computed by `default-part-key`, which reads
+     `:id`, `:value`, or `:index` from `:ui/part` props (NOT `:key`).
+
+   Store, Slots & Helpers:
+   - `store-get` / `store-set!` / `store-touch!` / `store-subscribe`, `compose-slot`,
+     and `store/by-value` for composite keys in `:selects` (e.g. `{:stop (store/by-value ...)}`).
+   - Attribute helpers: `open-attrs`, `checked-attrs`, `disabled-attrs`,
+     `yield-to-author`, `alias-references`."
   (:require
     [clojure.string :as str]
     [shadow.cljs.modern :as modern]
@@ -392,7 +403,7 @@
   #{:escape-key :outside-press :focus-out :window-blur :back :swipe})
 
 (defn dismissal?
-  "True when `reason` is a dismissal reason (`isDismissal` in `@ui-sdk/core`)."
+  "True when `reason` is a dismissal reason in `dismiss-reasons`."
   [reason]
   (contains? dismiss-reasons reason))
 

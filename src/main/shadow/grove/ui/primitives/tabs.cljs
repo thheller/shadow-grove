@@ -1,7 +1,47 @@
 (ns shadow.grove.ui.primitives.tabs
-  "Accessible Tabs primitive (`tablist` / `tab` / `tabpanel`).
-   Supports automatic & manual activation, roving focus, sliding active indicator,
-   activation-direction tracking, and O(1) `:selects` updates."
+  "Accessible tabs primitive (`role=\"tablist\"` / `role=\"tab\"` / `role=\"tabpanel\"`) with
+   automatic/manual activation, roving focus, activation direction, and sliding indicator.
+
+   Exports:
+   - `primitive` — `define-primitive` spec (`::tabs`, controlled `#{:value}`, live `#{:stop}`).
+
+   Options:
+   - Static (`ui/use`): `:default-value` (auto-selects first enabled tab when omitted),
+     `:loop?` (`true`), `:on-value-change`, `:on-value-commit`.
+   - Synced (`ui/sync!`): `:value` (controlled), `:orientation` (`:horizontal`),
+     `:activation` (`:automatic` | `:manual`), `:disabled?` (`false`).
+
+   Slots & Props:
+   - `:root` — wrapper (`data-orientation`, `data-activation-direction`).
+   - `:list` — tab strip (`role=\"tablist\"`, `aria-orientation`, `data-orientation`).
+   - `:tab` (`{:value k :disabled? bool :dom-id str}`) — tab button (`role=\"tab\"`, roving
+     `tabindex`, `aria-selected`, `aria-controls`, `data-selected`, `data-active`,
+     `data-orientation`, `data-disabled`).
+   - `:indicator` — sliding active indicator (`aria-hidden=\"true\"`, `data-orientation`,
+     `data-visible`).
+   - `:panel` (`{:value k :keep-mounted? bool}`, mount via `ui/when-present`) — panel
+     (`role=\"tabpanel\"`, `aria-labelledby`, `hidden` when inactive, auto `tabindex=\"0\"`
+     when empty of tabbables, `data-selected`, `data-orientation`, `data-activation-direction`).
+   - CSS custom vars (on `:indicator`): `--indicator-left`, `--indicator-top`,
+     `--indicator-width`, `--indicator-height`.
+
+   Events:
+   - `::value-change` (`:on-value-change`) and `::value-commit` (`:on-value-commit`), payload
+     `{:value :reason :source}` (change cancelable via `(ui/cancel! ctrl)`).
+
+   Example:
+     (defc settings-tabs []
+       (ref tabs (ui/use tabs/primitive {:default-value :general}))
+       (render
+         (<< [:div {:ui/part [tabs :root]}
+              [:div {:ui/part [tabs :list]}
+               [:span {:ui/part [tabs :indicator]}]
+               [:button {:ui/part [tabs :tab {:value :general}]} \"General\"]
+               [:button {:ui/part [tabs :tab {:value :security}]} \"Security\"]]
+              (ui/when-present [tabs :panel {:value :general}]
+                (<< [:div {:ui/part [tabs :panel {:value :general}]} \"General\"]))
+              (ui/when-present [tabs :panel {:value :security}]
+                (<< [:div {:ui/part [tabs :panel {:value :security}]} \"Security\"]))])))"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.behavior.roving :as roving]

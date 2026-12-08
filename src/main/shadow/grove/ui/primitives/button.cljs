@@ -1,15 +1,34 @@
 (ns shadow.grove.ui.primitives.button
-  "Accessible Action Button primitive (`primitives/button`).
-   Ported from `@ui-sdk/core` `components/button/button.ts`:
-   - Supports native `<button>`, `<a href>`, and non-native elements (`role=\"button\"`, Enter/Space)
-   - `:focusable-when-disabled?` keeps disabled buttons in tab order with `aria-disabled=\"true\"`
-   - Async pending state (`data-pending`, `aria-busy=\"true\"`, `aria-disabled=\"true\"`) via:
-     1) returning a Promise from `:on-action`,
-     2) calling `(button/wait-until! ctrl promise)` inside `(event ::button/action [_ _ ctrl] ...)`, or
-     3) controlled `:pending?` via `ui/sync!`
-   - Duplicate-press suppression while pending and delayed (1s) screen-reader announcement
-     (`:pending-announcement`, default \"Loading\", \"\" to silence)
-   - Inherits disabled state from ancestor `<fieldset disabled>`."
+  "Accessible Action Button primitive (`role=\"button\"` on non-native elements) supporting native
+   `<button>`, `<a href>`, async pending state, and `<fieldset disabled>` inheritance.
+
+   Exports: `primitive` (`::button`), `pending?`, `wait-until!`, `set-pending!`.
+
+   Options:
+   - Static (`ui/use`): `:id`, `:pending-announcement` (`\"Loading\"`, `\"\"` to silence; announced
+     after 1000ms), `:on-action` (fn `[env {:keys [reason source event wait-until!]}]` returning
+     optional Promise, or event spec).
+   - Synced (`ui/sync!`): `:disabled?` (`false`), `:focusable-when-disabled?` (`false`),
+     `:type` (`\"button\"`), `:pending?` (controlled, `false`).
+
+   Slots & Props:
+   - `:root` — single slot; sets `role=\"button\"` and Enter/Space activation on non-native elements,
+     `aria-busy=\"true\"` when pending, `aria-disabled=\"true\"` when pending or focusable-disabled,
+     `data-disabled`, `data-pending`. Part state: `{:disabled? :pending? :error}`.
+     No `ui/when-present` slots or CSS custom vars.
+
+   Events: `::button/action` (`{:reason :action :source}`).
+
+   Example:
+   ```clojure
+   (defc save-btn [disabled?]
+     (ref btn (ui/use button/primitive {}))
+     (bind {:keys [pending?]} (ui/sync! btn {:disabled? disabled?}))
+     (event ::button/action [_ _ ctrl] (button/wait-until! ctrl (save!)))
+     (render
+       (<< [:button {:ui/part [btn :root]}
+            (if pending? \"Saving...\" \"Save\")])))
+   ```"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.dom :as dom]

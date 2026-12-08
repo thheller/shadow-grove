@@ -1,8 +1,22 @@
 (ns shadow.grove.ui.behavior.scroll-picker
-  "Wheel/drum scroll picker behavior: picks the `[role=\"option\"]` centered in a scroll
-   container, writes `--picker-offset` CSS vars on every option, handles mouse drag with
-   momentum coasting, skips `aria-disabled=\"true\"` options, and supports PageUp/PageDown.
-   Ported from `@ui-sdk/core` `foundation/lists/scroll-picker.ts`."
+  "Wheel/drum scroll picker behavior: detects the centered `[role=\"option\"]` in a scroll
+   container, writes `--picker-offset` CSS vars, supports mouse drag coasting and PageUp/PageDown.
+
+   Public API:
+     (bind-scroll-picker! list-el & [{:keys [orientation on-select]}]) -> cleanup-fn
+       :orientation - :vertical (default) or :horizontal (or inferred from `aria-orientation`)
+       :on-select   - (fn [index {:keys [el event]}]) fired when centered option changes
+     (picker-position centers at) -> continuous fractional option index
+     (nearest-enabled position cnt disabled-fn) -> nearest enabled index or -1
+
+   Usage in `store/define-primitive` (or standalone `:bind`):
+     :slots
+     {:list
+      {:attrs (fn [_ _] {:role \"listbox\"})
+       :bind (fn [el {:keys [api]}]
+               (scroll-picker/bind-scroll-picker! el
+                 {:orientation :vertical
+                  :on-select (fn [idx {:keys [event]}] (.select-index! api idx event))}))}}"
   (:require
     [shadow.grove.ui.behavior.gesture :as gesture]
     [shadow.grove.ui.behavior.pointer :as pointer]

@@ -1,14 +1,32 @@
 (ns shadow.grove.ui.behavior.gesture
-  "Gesture physics and motion calculations: velocity tracking, momentum projection,
-   analytical damped springs, iOS rubber-band resistance, and radial sector picking.
-   Ported from `@ui-sdk/core` `foundation/motion/{velocity,projection,spring,rubber-band,sector}`.
-   Pure CLJS — runs in both Node and browser environments."
+  "Pure CLJS gesture physics and motion calculations (Node & browser compatible).
+
+   Exports:
+   - Velocity tracking (`VelocityTracker`): `(create-velocity-tracker opts?)`
+     (`:horizon` 70, `:stale-after` 40, `:max-speed` 8, `:capacity` 20),
+     `track-sample!` [t time pos], `current-velocity` [t now], `reset-tracker!` [t],
+     `linear-slope`, `least-squares-velocity`.
+   - Momentum projection & snapping: `project-distance` [velocity rate],
+     `nearest-index` [candidates val], `first-beyond`,
+     `choose-snap-target` `{:extent :velocity :candidates :min-fling-velocity :rate :skip-snap-points?}`.
+   - Damped spring solver: `solve-spring` [response damping-ratio displacement velocity],
+     `settle-time` [solver opts?], `spring-linear-easing` [solver from to duration step?].
+   - Rubber-band & radial sectors: `ios-rubber-band-coefficient`, `rubber-band`,
+     `rubber-band-inverse`, `rubber-band-slope`, `sector-of` [dx dy count opts?].
+
+   Usage (standalone fling + spring easing):
+     (let [vt (gesture/create-velocity-tracker)]
+       ;; on move: (gesture/track-sample! vt (.-timeStamp ev) offset)
+       (let [v (gesture/current-velocity vt (js/performance.now))
+             idx (gesture/choose-snap-target {:extent offset :velocity v :candidates [0 240]})
+             sp (gesture/solve-spring 0.35 0.9 (- offset (nth [0 240] idx)) v)]
+         (gesture/spring-linear-easing sp offset (nth [0 240] idx) (gesture/settle-time sp))))"
   (:require
     [clojure.string :as str]
     [shadow.cljs.modern :as modern]))
 
 ;; ============================================================================
-;; 1. Velocity Tracking (`foundation/motion/velocity.ts`)
+;; 1. Velocity Tracking
 ;; ============================================================================
 
 (defn linear-slope
@@ -151,7 +169,7 @@
   (.reset! tracker))
 
 ;; ============================================================================
-;; 2. Momentum Projection & Snap Target Selection (`foundation/motion/projection.ts`)
+;; 2. Momentum Projection & Snap Target Selection
 ;; ============================================================================
 
 (defn project-distance
@@ -212,7 +230,7 @@
           t1)))))
 
 ;; ============================================================================
-;; 3. Analytical Damped Spring Solver (`foundation/motion/spring.ts`)
+;; 3. Analytical Damped Spring Solver
 ;; ============================================================================
 
 (defn solve-spring
@@ -305,7 +323,7 @@
          (str "linear(" (str/join ", " stops) ")"))))))
 
 ;; ============================================================================
-;; 4. iOS Rubber-Band Resistance (`foundation/motion/rubber-band.ts`)
+;; 4. iOS Rubber-Band Resistance
 ;; ============================================================================
 
 (def ios-rubber-band-coefficient 0.55)
@@ -346,7 +364,7 @@
          (/ c (* base base)))))))
 
 ;; ============================================================================
-;; 5. Radial Sector Picker (`foundation/motion/sector.ts`)
+;; 5. Radial Sector Picker
 ;; ============================================================================
 
 (defn sector-of

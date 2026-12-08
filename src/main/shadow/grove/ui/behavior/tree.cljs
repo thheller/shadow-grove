@@ -1,13 +1,29 @@
 (ns shadow.grove.ui.behavior.tree
-  "Pure hierarchical tree collection queries and tri-state branch/leaf checked math.
-   Ported from `@ui-sdk/core` `foundation/lists/{tree-collection,tree-checked}`.
-   Pure CLJS — runs in both Node and browser environments."
+  "Pure hierarchical tree collection queries, path/row flatteners, and tri-state branch/leaf
+   checked math. Pure CLJS — runs in both Node and browser environments.
+
+   Public API:
+     Collection: (create-tree-collection nodes) -> TreeCollection ; nodes: {:key :parent :branch?}
+       (tree-size tc) (tree-has? tc k) (tree-parent tc k) (tree-children tc k)
+       (tree-branch? tc k) (tree-level tc k) (tree-position tc k) (tree-ancestors tc k)
+       (tree-descendants tc k) (tree-keys tc) (tree-visible tc expanded)
+     Data helpers:
+       (tree-data-nodes items) (tree-from-paths paths) (visible-tree-rows items expanded)
+     Checked states (strategy: :leaf | :branch | :collapsed | :independent):
+       (tree-checked-states tc checked-keys & [strategy]) -> (fn [k] true | false | :indeterminate)
+       (toggle-tree-checked tc checked-keys k & [{:keys [strategy checkable?]}])
+
+   Usage (standalone or inside `store/define-primitive` `:state` / `:derive`):
+     (let [tc (tree/create-tree-collection (tree/tree-data-nodes items))
+           checked-fn (tree/tree-checked-states tc checked :leaf)]
+       {:rows (tree/tree-visible tc expanded)
+        :checked-state checked-fn})"
   (:require
     [clojure.string :as str]
     [shadow.cljs.modern :as modern]))
 
 ;; ============================================================================
-;; 1. Tree Collection (`foundation/lists/tree-collection.ts`)
+;; 1. Tree Collection
 ;; ============================================================================
 
 (modern/defclass TreeCollection
@@ -193,7 +209,7 @@
     (persistent! acc)))
 
 ;; ============================================================================
-;; 2. Hierarchical Checked States (`foundation/lists/tree-checked.ts`)
+;; 2. Hierarchical Checked States
 ;; ============================================================================
 
 (defn- leaf? [^TreeCollection tree k]

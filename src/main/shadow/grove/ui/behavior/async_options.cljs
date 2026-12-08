@@ -1,7 +1,30 @@
 (ns shadow.grove.ui.behavior.async-options
   "Debounced, AbortController-canceling, IME-aware, paginated async option loader
    for remote comboboxes, autocompletes, and search pickers.
-   Ported from `@ui-sdk/core` `foundation/lists/async-options.ts`."
+
+   Factory & API (`AsyncOptions`):
+   - `(create-async-options load-fn opts?)`:
+       load-fn     - (fn [query {:keys [signal page]}] promise-or-items) resolving to
+                     a seq/vec of items or `{:items [...] :has-more? bool}`
+       :debounce   - ms pause before loading (default 200)
+       :query      - initial query string (default \"\")
+       :immediate? - load page 0 on creation (default false)
+       :min-length - minimum trimmed query length before loading (default 0)
+   - `async-state` [ao] -> `{:query :items :status :error :has-more?}`,
+     `async-subscribe` [ao listener], `async-set-query!` ([ao q] / [ao q {:keys [composing?]}]),
+     `async-reload!` [ao], `async-load-more!` [ao], `async-cancel!` [ao].
+
+   Usage:
+     (store/define-primitive
+       {:name :async-picker :state (fn [_] {:items [] :status :idle})
+        :api (fn [ctx]
+               (let [ao (async/create-async-options (:load ((:options ctx))) {:debounce 250})
+                     unsub (async/async-subscribe ao #(store/store-set! (:store ctx) (async/async-state ao)))]
+                 ((:on-destroy ctx) (fn [] (unsub) (async/async-cancel! ao)))
+                 ao))
+        :slots {:input {:on {:input (fn [e {:keys [api]}]
+                                      (async/async-set-query! api (.. e -target -value)
+                                        {:composing? (.. e -isComposing)}))}}}})"
   (:require
     [clojure.string :as str]
     [shadow.cljs.modern :as modern]))

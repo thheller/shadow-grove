@@ -1,10 +1,50 @@
 (ns shadow.grove.ui.primitives.select
-  "Accessible Select & Searchable Multi-Select Combobox primitive.
-   Composes `behavior/popup` (Top Layer anchored positioning, works inside modal Dialogs & overflow:clip!),
-   `behavior/listbox` (virtual focus, live `:highlighted`, typeahead, filtering), and
-   `behavior/listbox/create-selection` (single & multi-select with Shift+Click range).
-   - Native ClojureScript keyword/value keys (no stringified \"__all__\" hacks).
-   - `:highlighted` is `:live` + O(1) `:selects` so arrowing through 200+ items causes ZERO component re-renders!"
+  "Accessible single and searchable multi-select listbox/combobox (`role=\"combobox\"` /
+   `role=\"listbox\"` / `role=\"option\"`) with Top Layer positioning and live highlight updates.
+
+   Exports:
+   - `primitive` — `define-primitive` spec (`::select`, controlled `#{:open? :value :query}`,
+     live `#{:highlighted}`).
+
+   Options:
+   - Static (`ui/use`): `:default-open?` (`false`), `:default-value` (nil, or `[]` if `:multiple?`),
+     `:default-payload`, `:items` (for closed typeahead), `:loop?` (`true`), `:outside-press`
+     (`:pointerdown`), `:initial-focus` (`:auto`), `:final-focus` (`:trigger`),
+     `:on-open-change`, `:on-value-change`, `:on-value-commit`, `:on-query-change`, `:on-dismiss-attempt`.
+   - Synced (`ui/sync!`): `:open?`, `:value`, `:query` (`\"\"`), `:multiple?` (`false`), `:filter`
+     (`:contains`/`:starts-with`/`:fuzzy`/`:none`/fn), `:searchable?` (`false`), `:disabled?` (`false`),
+     `:modal?`, `:trap-focus?`, `:dismissible?` (`true`), `:anchor`, `:side` (`:bottom`), `:align`
+     (`:start`), `:side-offset`, `:align-offset`, `:collision-padding`, `:arrow-padding`, `:close-on-anchor-hidden?`.
+
+   Slots & Props:
+   - `:root` — wrapper (`data-open`/`data-closed`, `data-disabled`).
+   - `:trigger` (`{:disabled? bool :payload any}`) — `role=\"combobox\"` (unless `:input`), `aria-haspopup=\"listbox\"`,
+     `aria-expanded`, `aria-controls`, live `aria-activedescendant`, `data-open`/`data-closed`, `data-disabled`.
+   - `:content` (`{:keep-mounted? bool :inline? bool :anchor :side :align ...}`, use `ui/when-present`) —
+     Top Layer (`popover=\"manual\"`, `data-open`/`data-closed`, `data-side`, `data-align`, `data-starting-style`/`data-ending-style`).
+   - `:input` — search `<input>` (`role=\"combobox\"`, `aria-autocomplete=\"list\"`, live `aria-activedescendant`).
+   - `:list` — `role=\"listbox\"`, `aria-multiselectable`, live `aria-activedescendant`.
+   - `:item` (`{:value k :label str :keywords [...] :disabled? bool}`) — `role=\"option\"`, `aria-selected`,
+     `hidden` when filtered, `data-selected`, live `data-highlighted`, `data-disabled`.
+   - `:clear` — reset button (`aria-label=\"Clear selection\"`, `data-disabled`).
+   - CSS vars (on `:content`): `--available-width`, `--available-height`, `--anchor-width`,
+     `--anchor-height`, `--transform-origin`, `--arrow-offset`.
+
+   Events:
+   - `::value-change`, `::value-commit`, `::open-change`, `::query-change` (`{:value :reason :source}`,
+     change cancelable via `(ui/cancel! ctrl)`); `::dismiss-attempt` (`{:reason}`).
+
+   Example:
+     (defc region-select []
+       (ref sel (ui/use select/primitive {:default-value :us-east}))
+       (bind {:keys [value]} (ui/sync! sel))
+       (render
+         (<< [:div {:ui/part [sel :root]}
+              [:button {:ui/part [sel :trigger]} (name (or value :none))]
+              (ui/when-present [sel :content]
+                (<< [:div {:ui/part [sel :content]}
+                     [:div {:ui/part [sel :list]}
+                      (for [k [:us-east :eu-west]] [:div {:ui/part [sel :item {:value k}]} (name k)])]]))])))"
   (:require
     [clojure.string :as str]
     [shadow.cljs.modern :as modern]

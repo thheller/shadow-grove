@@ -1,8 +1,46 @@
 (ns shadow.grove.ui.primitives.toggle
-  "Accessible Toggle button (`aria-pressed`) and Toggle Group (`role=\"group\"`) primitives.
-   Supports standalone pressed state, single/multiple Toggle Group with `:deselectable?`,
-   roving tabindex navigation, `:toolbar` roving-scope integration, `:focusable-when-disabled?`,
-   `<fieldset disabled>` inheritance, and cancelable changes."
+  "Accessible toggle button (`role=\"button\"`, `aria-pressed`) and toggle group (`role=\"group\"`)
+   primitives with roving focus, `:toolbar` scope integration, and `<fieldset>` inheritance.
+
+   Exports:
+   - `group-primitive` — `define-primitive` spec (`::toggle-group`, controlled `#{:value}`,
+     live `#{:stop}`).
+   - `primitive` — `define-primitive` spec (`::toggle`, controlled `#{:pressed?}`, live
+     `#{:tab-stop?}`).
+
+   Options:
+   - `group-primitive`: static (`ui/use`) `:default-value` (`[]`), `:loop?` (`true`),
+     `:on-value-change`, `:on-value-commit`; synced (`ui/sync!`) `:value`, `:multiple?`
+     (`false`), `:deselectable?` (`true`), `:disabled?` (`false`), `:orientation`
+     (`:horizontal`), `:toolbar` (`toolbar/primitive` handle).
+   - `primitive`: static (`ui/use`) `:default-pressed?` (`false`), `:value` (key within
+     `:group`, default instance ID), `:on-pressed-change`; synced (`ui/sync!`) `:pressed?`,
+     `:disabled?` (`false`), `:focusable-when-disabled?` (`false`, `true` when scoped),
+     `:group`, `:toolbar`.
+
+   Slots & Props:
+   - `group-primitive` `:group` — container (`role=\"group\"`, `data-orientation`,
+     `data-disabled`).
+   - `primitive` `:root` — button (`role=\"button\"`, `type=\"button\"`, `aria-pressed`,
+     `tabindex`, `disabled` unless `:focusable-when-disabled?`, `data-pressed`,
+     `data-orientation`, `data-disabled`).
+   - No `ui/when-present` slots, part-props, or CSS custom vars.
+
+   Events:
+   - `group-primitive`: `::value-change` (`:on-value-change`) and `::value-commit`
+     (`:on-value-commit`), payload `{:value vec :reason :source}`.
+   - `primitive`: `::pressed-change` (`:on-pressed-change`), payload `{:value bool :reason
+     :source}` (cancelable via `(ui/cancel! ctrl)` or `:cancel!`).
+
+   Example:
+     (defc align-toggles []
+       (ref grp (ui/use toggle/group-primitive {:default-value [:left]}))
+       (ref l (ui/use toggle/primitive {:group grp :value :left}))
+       (ref r (ui/use toggle/primitive {:group grp :value :right}))
+       (render
+         (<< [:div {:ui/part [grp :group]}
+              [:button {:ui/part [l :root]} \"Left\"]
+              [:button {:ui/part [r :root]} \"Right\"]])))"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.dom :as dom]

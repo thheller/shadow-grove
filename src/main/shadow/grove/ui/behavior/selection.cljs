@@ -1,6 +1,26 @@
 (ns shadow.grove.ui.behavior.selection
   "Spatial rubber-band lasso selection and 2D spreadsheet cell-range selection with TSV copy/paste.
-   Ported from `@ui-sdk/core` `foundation/selection/{lasso,cell-range}`."
+
+   Public API:
+     Lasso: (create-lasso ctx opts) -> LassoBehavior
+       opts: :slot (:item), :draft (:lasso), :selected, :set, :selectable?, :message
+       (lasso-pointerdown! lasso ev surface) (lasso-touches? lasso st k) (lasso-style lasso st)
+       (rects-touch? a b)
+     Cell Range: (create-cell-range ctx opts) -> CellRange
+       opts: :key (:range), :grid (`focus/GridFocus`), :rows, :cols, :set, :reveal, :message
+       (range-bind cr el cell) (range-keydown! cr ev) (range-pointerdown! cr ev cell)
+       (range-cell-attrs cr st cell) (range-bounds-of cr st) (range-contains? cr st cell)
+       (range-select! cr rng & [details]) (range-select-all! cr & [details])
+       (range-select-rows! cr from & [to details]) (range-select-columns! cr from & [to details])
+       (range-text cr st read-fn) (range-bounds rng) (cell-range-message b)
+       by-cell-range (`:selects` matcher) (cells->text rows) (text->cells text)
+
+   Usage in `store/define-primitive`:
+     :live #{:lasso}
+     :api (fn [ctx] (selection/create-lasso ctx {:slot :item :set #(...)}))
+     :slots {:surface {:on {:pointerdown (fn [ev {:keys [api el]}]
+                                           (selection/lasso-pointerdown! api ev el))}}
+             :overlay {:style (fn [st {:keys [api]}] (selection/lasso-style api st))}}"
   (:require
     [clojure.string :as str]
     [shadow.cljs.modern :as modern]
@@ -12,7 +32,7 @@
     [shadow.grove.ui.store :as store]))
 
 ;; ============================================================================
-;; 1. Spatial Lasso Selection (`foundation/selection/lasso.ts`)
+;; 1. Spatial Lasso Selection
 ;; ============================================================================
 
 (defn rects-touch? [a b]
@@ -125,7 +145,7 @@
 (defn lasso-style [^LassoBehavior lasso state] (.style lasso state))
 
 ;; ============================================================================
-;; 2. 2D Cell Range Selection & TSV Copy/Paste (`foundation/selection/cell-range.ts`)
+;; 2. 2D Cell Range Selection & TSV Copy/Paste
 ;; ============================================================================
 
 (defn range-bounds [{:keys [anchor end]}]

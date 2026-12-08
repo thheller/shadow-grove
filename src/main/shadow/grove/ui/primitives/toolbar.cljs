@@ -1,13 +1,47 @@
 (ns shadow.grove.ui.primitives.toolbar
-  "Accessible Toolbar primitive (`role=\"toolbar\"`) with single-tab-stop roving focus.
-   Ported from `@ui-sdk/core` `components/toolbar/toolbar.ts`:
-   - Slots: `:root`, `:button`, `:link`, `:input`, `:group`, `:separator`
-   - Roving tabindex across buttons, links, inputs, and nested `toggle` / `toggle-group`
-     primitives passed `{:toolbar tb}`
-   - Disabled items stay reachable (`:focusable-when-disabled?` defaults to `true`) with
-     `aria-disabled=\"true\"` and capture-phase press refusal while allowing arrow escape
-   - Caret-aware arrow navigation into and out of `:input` text/number fields
-   - Inherits disabled state from ancestor `<fieldset disabled>`."
+  "Accessible toolbar primitive (`role=\"toolbar\"`) with single-tab-stop roving focus across
+   buttons, links, caret-aware inputs, nested toggles, and `<fieldset>` disabled inheritance.
+
+   Exports:
+   - `focus!` — `(focus! ctrl)` / `(focus! ctrl item-key)` moves focus into the toolbar.
+   - `primitive` — `define-primitive` spec (`::toolbar`, live `#{:stop}`).
+
+   Options:
+   - Static (`ui/use`): `:loop?` (`true`).
+   - Synced (`ui/sync!`): `:orientation` (`:horizontal` | `:vertical`), `:disabled?` (`false`).
+
+   Slots & Props:
+   - `:root` — container (`role=\"toolbar\"`, `aria-orientation`, `data-orientation`,
+     `data-disabled`).
+   - `:button` (`{:id k :disabled? bool :group-disabled? bool :focusable-when-disabled? true}`)
+     — native or custom button (`role=\"button\"` if non-native, roving `tabindex`,
+     `aria-disabled`/`disabled`, `data-disabled`, `data-orientation`).
+   - `:link` (`{:id k :disabled? bool :group-disabled? bool :focusable-when-disabled? true}`)
+     — link (`roving tabindex`, `aria-disabled`, `data-disabled`, `data-orientation`).
+   - `:input` (`{:id k :disabled? bool :group-disabled? bool :focusable-when-disabled? true}`)
+     — caret-aware input/textarea (`roving tabindex`, `disabled` or `readonly`+`aria-disabled`,
+     `data-disabled`, `data-orientation`).
+   - `:group` (`{:disabled? bool}`) — sub-group (`role=\"group\"`, `data-disabled`,
+     `data-orientation`).
+   - `:separator` — divider (`role=\"separator\"`, perpendicular `aria-orientation` /
+     `data-orientation`).
+   - Nested `toggle/primitive` or `toggle/group-primitive` join via `{:toolbar tb}`.
+   - No `ui/when-present` slots; no CSS custom vars.
+
+   Events:
+   - None emitted directly; native `:on-click` or composed `button`/`toggle` primitives handle
+     activation while disabled items block click/pointerdown/Enter/Space in capture phase.
+
+   Example:
+     (defc editor-toolbar []
+       (ref tb (ui/use toolbar/primitive {:orientation :horizontal}))
+       (ref bold (ui/use toggle/primitive {:toolbar tb}))
+       (render
+         (<< [:div {:aria-label \"Formatting\" :ui/part [tb :root]}
+              [:button {:ui/part [tb :button {:id :undo}]} \"Undo\"]
+              [:div {:ui/part [tb :separator]}]
+              [:button {:ui/part [bold :root]} \"Bold\"]
+              [:input {:type \"text\" :ui/part [tb :input {:id :find}]}]])))"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.behavior.roving :as roving]

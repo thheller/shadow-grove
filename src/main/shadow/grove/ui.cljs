@@ -1,15 +1,39 @@
 (ns shadow.grove.ui
-  "Idiomatic Shadow-Grove adapter for `shadow.grove.ui` behavioral primitives (see doc/ui-sdk.md).
-   Replaces `@ui-sdk/react` and `@ui-sdk/web` with native Shadow-Grove constructs:
-   - Lifecycle in `(ref ctrl (ui/use prim static-opts))` via `IRefInit` + `IRefDidUpdate` + `IRefDestroy`
-   - Unified dynamic sync & reactive read via `ui/sync!`:
-       `(hook (ui/sync! ctrl {:value v}))`                 ; push-only (no store subscription)
+  "Shadow-Grove adapter for `shadow.grove.ui` behavioral primitives.
+
+   Lifecycle & State:
+   - `(ref ctrl (ui/use prim static-opts))` creates/destroys the primitive instance and
+     flushes queued `:ui/part` bindings on component updates.
+   - `ui/sync!` supports three forms:
+       `(hook (ui/sync! ctrl {:value v}))`                 ; push-only (no subscription)
        `(bind {:keys [open?]} (ui/sync! ctrl))`            ; watch-only (skips :live keys)
-       `(bind {:keys [open?]} (ui/sync! ctrl {:open? x}))` ; sync + watch in 1 slot (no double-run)
-   - Protocol-based imperative controls: `ui/open!`, `ui/close!`, `ui/toggle!`,
-     `ui/set-checked!`, `ui/set-value!`, `ui/commit!`
-   - Direct native-element binding via `:ui/part [ctrl :slot props]` & `:ui/parts [[a :slot] [b :slot]]`
-   - Exit-animation-aware presence via `(ui/when-present [ctrl :slot] body-or-fn)`."
+       `(bind {:keys [open?]} (ui/sync! ctrl {:open? x}))` ; sync + watch in one slot
+
+   DOM Binding, Presence & IDs:
+   - `:ui/part [ctrl :slot props?]` and `:ui/parts [[a :slot] [b :slot]]` bind native
+     elements with automatic ARIA/data attributes, `:on`/`:press` listeners, and `:bind`.
+   - `(ui/when-present [ctrl :slot props?] body-or-fn)` keeps exit animations mounted.
+   - ID rule: pass `:dom-id \"my-id\"` in `:ui/part` props to customize the DOM id (which
+     aliases generated IDREFs); never put a raw `:id` attribute on `:ui/part` elements
+     (`:id` in part props is reserved as a composite part key).
+
+   Events & Imperative Controls:
+   - Default events dispatch non-bubbling as `(event ::prim/ev [env ev ctrl] ...)`.
+   - Imperative API: `ui/open?`, `ui/open!`, `ui/close!`, `ui/toggle!`, `ui/checked?`,
+     `ui/set-checked!`, `ui/value`, `ui/set-value!`, `ui/commit!`, `ui/cancel!`, `ui/canceled?`.
+
+   Example:
+   ```clojure
+   (defc my-dialog [open?]
+     (ref ctrl (ui/use dialog/primitive {:modal? true}))
+     (bind {:keys [open?]} (ui/sync! ctrl {:open? open?}))
+     (event ::dialog/open-change [env {:keys [value]} c] ...)
+     (render
+       (<< [:button {:ui/part [ctrl :trigger]} \"Open\"]
+           (ui/when-present [ctrl :content]
+             (<< [:div {:ui/part [ctrl :content {:dom-id \"dlg\"}]}
+                  [:h2 {:ui/part [ctrl :title]} \"Title\"]])))))
+   ```"
   (:refer-clojure :exclude [use])
   (:require
     [shadow.arborist.attributes :as attr]
