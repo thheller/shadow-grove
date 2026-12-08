@@ -1,4 +1,4 @@
-(defproject com.thheller/shadow-grove "1.1.0"
+(defproject com.thheller/shadow-grove "1.2.0"
   :description "A ClojureScript system to build browser based frontends"
   :url "http://github.com/thheller/shadow-grove"
   :license {:name "Eclipse Public License"
