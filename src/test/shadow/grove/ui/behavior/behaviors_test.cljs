@@ -5,6 +5,7 @@
    runs in both Node `:node-test` and Chromium `:test`)."
   (:require
     [cljs.test :refer (deftest is testing)]
+    [shadow.grove :as sg]
     [shadow.grove.ui.behavior.focus :as focus]
     [shadow.grove.ui.behavior.gesture :as gesture]
     [shadow.grove.ui.behavior.layers :as layers]
@@ -123,6 +124,24 @@
     (is (false? (shortcuts/has-command-modifier? "shift+a")))
     (is (true? (shortcuts/shortcut-allowed? 5 3)))
     (is (false? (shortcuts/shortcut-allowed? 1 3)))))
+
+(deftest shortcuts-init-test
+  (testing "shortcuts/init! registers on rt-ref without ::sg/env-init and resolves via ::sg/runtime-ref"
+    (let [rt-ref (sg/get-runtime ::shortcuts-unit-test-rt)
+          _ (is (nil? (shortcuts/get-registry rt-ref)))
+          res (shortcuts/init! rt-ref)
+          reg (shortcuts/get-registry rt-ref)]
+      (is (identical? rt-ref res))
+      (is (some? reg))
+      (is (empty? (::sg/env-init @rt-ref)))
+      (is (identical? reg (::shortcuts/registry @rt-ref)))
+      (is (identical? reg (shortcuts/get-registry {::sg/runtime-ref rt-ref})))
+      (is (identical? reg (shortcuts/get-registry ::shortcuts-unit-test-rt)))
+      (is (nil? (shortcuts/get-registry {::shortcuts/registry reg})))
+      (is (identical? rt-ref (shortcuts/init! rt-ref)))
+      (is (identical? reg (shortcuts/get-registry rt-ref)))
+      (is (empty? (::sg/env-init @rt-ref)))
+      (shortcuts/destroy-shortcuts! rt-ref))))
 
 (deftest tree-selection-dnd-resize-spans-and-prefs-kernel-test
   (testing "tree collection, tree-from-paths, visible-tree-rows, and hierarchical checked states"

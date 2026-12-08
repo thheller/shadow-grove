@@ -267,7 +267,7 @@
           (unmount!))
         [(fn []
            (is (= "2" (.-textContent (q "[data-test='sc-count']")))
-               "(shortcuts/entries) reflects registered shortcuts via sg/env-watch")
+               "(shortcuts/entries) reflects registered shortcuts from rt-ref via sg/watch")
            ;; Dispatch mod+p -> fires component (event ::child-ev! ...)
            (.dispatchEvent js/document.body
              (js/KeyboardEvent. "keydown" #js {:key "p" :code "KeyP" :ctrlKey true :bubbles true :cancelable true}))
@@ -282,7 +282,7 @@
            (reset! show-child? false))
          (fn []
            (is (= "0" (.-textContent (q "[data-test='sc-count']")))
-               "unmounting child cleaned up shortcuts and updated sg/env-watch")
+               "unmounting child cleaned up shortcuts and updated (shortcuts/entries) from rt-ref via sg/watch")
            (.dispatchEvent js/document.body
              (js/KeyboardEvent. "keydown" #js {:key "p" :code "KeyP" :ctrlKey true :bubbles true :cancelable true}))
            (is (= 1 @ev-log) "destroyed component shortcut no longer fires"))]))))

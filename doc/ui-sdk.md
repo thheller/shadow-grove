@@ -85,7 +85,7 @@ Headless Primitives (shadow.grove.ui.primitives.*)
 ├── combobox                   Searchable Combobox (popup or :inline? true, :filter, :auto-highlight?, :create)
 ├── autocomplete               Free-text Autocomplete (:inline-complete?, :open-on-focus?, :submit-on-select?)
 ├── field                      Form Field (primitive: label/control/description/error + bindFoundControl) & Fieldset (fieldset-primitive)
-└── toast                      Persistent Top-Layer Toast (`toast/init!` root env + `deftx` fx, `viewport-primitive`)
+└── toast                      Persistent Top-Layer Toast (`toast/init!` on `rt-ref` + `deftx` fx, `viewport-primitive`)
 ```
 
 ---

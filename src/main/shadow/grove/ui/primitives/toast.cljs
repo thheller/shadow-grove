@@ -3,10 +3,12 @@
    `role=\"status\"` / `role=\"alert\"`) that stays above modals and pauses timers on hover/focus.
 
    Exports:
-   - `init!` — initializes a runtime-scoped `ToastManager`, exposes it in root `env` via
-     `::sg/env-init`, and registers the `::fx` effect handler for `deftx` transactions.
-   - `get-manager` — resolves the `ToastManager` from `env`, `rt-ref`, runtime keyword, or `ToastManager`.
-   - `items` — reactive bind helper (`(bind toasts (toast/items))` via `sg/env-watch`, or `(toast/items mgr)`).
+   - `init!` — initializes a runtime-scoped `ToastManager` on `rt-ref` and registers the
+     `::fx` effect handler for `deftx` transactions.
+   - `get-manager` — resolves the `ToastManager` from `env` (via `::sg/runtime-ref`), `rt-ref`,
+     runtime keyword, or `ToastManager`.
+   - `items` — reactive bind helper (`(bind toasts (toast/items))` resolving from `rt-ref` in
+     component `env` via `sg/watch`, or `(toast/items target)`).
    - `create-toast-manager` — creates a standalone reactive `ToastManager` (`IDeref` + `IWatchable`).
    - `add!`, `dismiss!`, `clear!`, `pause-all!`, `resume-all!`, `remaining-ms` — polymorphic ops
      taking a `tx-env` (queues fx and returns `tx-env` for threading), component `env`, `fx-env`,
@@ -17,7 +19,7 @@
    - `init!` / `create-toast-manager`: `{:limit 5 :default-duration 4000}`. `add!` accepts
      `{:id :title :description :tone :duration}` (`:tone` default `:info`; non-finite/`:duration nil` stays).
    - `viewport-primitive` (`ui/use` / `ui/sync!`): optional `:manager` (`ToastManager` override,
-     otherwise resolved from root `env`) and optional `:on-dismiss`.
+     otherwise resolved from `rt-ref` in `env`) and optional `:on-dismiss`.
 
    Slots & Props:
    - `:viewport` — Top-Layer container (`role=\"region\"`, `aria-label=\"Notifications\"`,
@@ -216,9 +218,8 @@
     target
 
     (map? target)
-    (or (::manager target)
-        (when-let [rt-ref (::sg/runtime-ref target)]
-          (::manager @rt-ref)))
+    (when-let [rt-ref (::sg/runtime-ref target)]
+      (::manager @rt-ref))
 
     (rt/ref? target)
     (::manager @target)
@@ -244,9 +245,9 @@
       :resume-all (.resume-all! mgr))))
 
 (defn init!
-  "Initializes a `ToastManager` on `rt-ref`, exposes it in the root `env` via `::sg/env-init`,
-   and registers `::fx` so `deftx` handlers can thread `(toast/add! ...)`, `(toast/dismiss! ...)`,
-   `(toast/clear! ...)`, `(toast/pause-all! ...)`, and `(toast/resume-all! ...)`.
+  "Initializes a `ToastManager` on `rt-ref` and registers `::fx` so `deftx` handlers can thread
+   `(toast/add! ...)`, `(toast/dismiss! ...)`, `(toast/clear! ...)`, `(toast/pause-all! ...)`,
+   and `(toast/resume-all! ...)`.
    Safe to call repeatedly across hot-reloads without replacing the existing manager."
   ([rt-ref] (init! rt-ref {}))
   ([rt-ref opts]
@@ -259,18 +260,21 @@
            (fn [rt]
              (if (::manager rt)
                rt
-               (-> rt
-                   (assoc ::manager mgr)
-                   (update ::sg/env-init conj (fn [env] (assoc env ::manager mgr)))))))))
+               (assoc rt ::manager mgr))))))
      (sg/reg-fx rt-ref ::fx fx-handler)
      rt-ref)))
 
 (defn items
   "Reactive bind helper for `(bind toasts (toast/items))` inside a `defc`.
-   With no args, watches `::manager` from component `env` (installed by `toast/init!`)
-   via `sg/env-watch`. With an explicit `ToastManager`, watches it via `sg/watch`."
-  ([] (sg/env-watch ::manager))
-  ([mgr] (sg/watch mgr)))
+   With no args, resolves the `ToastManager` from `rt-ref` in component `env` (installed by
+   `toast/init!`) and watches it via `sg/watch`. With an explicit `ToastManager` (or `env`,
+   `rt-ref`, or runtime keyword), watches the resolved manager via `sg/watch`."
+  ([]
+   (when-not rt/*env*
+     (throw (ex-info "toast/items with no args can only be used in component bind" {})))
+   (sg/watch (resolve-manager! rt/*env*)))
+  ([target]
+   (sg/watch (resolve-manager! target))))
 
 (defn add!
   "Adds a toast to the resolved manager, or queues `::fx` and returns `tx-env` when given a `tx-env`."

@@ -584,13 +584,13 @@
 ;; ## persistent top-layer toasts
 ;;
 ;; `(toast/init! app {:limit 4 :default-duration 4500})` attaches a `ToastManager` to the
-;; runtime, puts it in root `env` via `::sg/env-init`, and registers the `::toast/fx`
-;; effect handler. That avoids globals and lets components, `deftx` handlers
-;; (`reset-settings!` above), and the viewport all share one queue cleanly:
+;; runtime `rt-ref` and registers the `::toast/fx` effect handler. That avoids globals and
+;; lets components, `deftx` handlers (`reset-settings!` above), and the viewport all share
+;; one queue cleanly by resolving the manager from `rt-ref` in `env`:
 ;;
 ;; - `(toast/add! tx-env ...)` queues an fx in `deftx`; `(toast/add! ev-env ...)` runs immediately.
-;; - `(toast/items)` watches the root `env` manager via `sg/env-watch`.
-;; - `(ui/use toast/viewport-primitive)` resolves the manager from `env`, syncs `:items`
+;; - `(toast/items)` resolves the manager from `rt-ref` in `env` and watches it via `sg/watch`.
+;; - `(ui/use toast/viewport-primitive)` resolves the manager from `rt-ref` in `env`, syncs `:items`
 ;;   through `(ui/sync! vp)`, and auto-dismisses on `:close` unless `(ui/cancel! ctrl)`
 ;;   cancels the `::toast/dismiss` event.
 ;;

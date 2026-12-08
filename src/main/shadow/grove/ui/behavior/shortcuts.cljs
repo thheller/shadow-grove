@@ -9,8 +9,8 @@
        (matched-shortcut ev shortcut & [apple?]) (matches-shortcut? ev shortcut & [apple?])
        (has-command-modifier? keys) (is-typing-in? target)
        (shortcut-order layer find-layer-fn persistent-fn) (shortcut-allowed? order blocking)
-     Runtime & env integration:
-       (init! rt-ref) (get-registry target) (entries) (entries reg)
+     Runtime & `rt-ref` integration:
+       (init! rt-ref) (get-registry target) (entries) (entries target)
        (use [specs]) / (use keys handler & [opts]) ; component-scoped ref initializer
      Registry (`ShortcutsRegistry`, `IDeref` + `IWatchable` + `IRefDestroy`, plus `global-shortcuts`):
        (create-shortcuts) (destroy-shortcuts! reg)
@@ -444,9 +444,8 @@
     target
 
     (map? target)
-    (or (::registry target)
-        (when-let [rt-ref (::sg/runtime-ref target)]
-          (::registry @rt-ref)))
+    (when-let [rt-ref (::sg/runtime-ref target)]
+      (::registry @rt-ref))
 
     (rt/ref? target)
     (::registry @target)
@@ -463,7 +462,7 @@
                {:target target}))))
 
 (defn init!
-  "Initializes a `ShortcutsRegistry` on `rt-ref` and exposes it in root `env` via `::sg/env-init`.
+  "Initializes a `ShortcutsRegistry` on `rt-ref`.
    Idempotent on hot-reload; returns `rt-ref`."
   [rt-ref]
   (let [rt-ref (sg/get-runtime rt-ref)]
@@ -473,17 +472,20 @@
           (fn [rt]
             (if (::registry rt)
               rt
-              (-> rt
-                  (assoc ::registry reg)
-                  (update ::sg/env-init conj (fn [env] (assoc env ::registry reg)))))))))
+              (assoc rt ::registry reg))))))
     rt-ref))
 
 (defn entries
   "Reactive bind helper for `(bind xs (shortcuts/entries))` inside a `defc`.
-   With no args, watches `::registry` from component `env` via `sg/env-watch`.
-   With an explicit `ShortcutsRegistry`, watches it via `sg/watch`."
-  ([] (sg/env-watch ::registry))
-  ([reg] (sg/watch reg)))
+   With no args, resolves the `ShortcutsRegistry` from `rt-ref` in component `env` (installed by
+   `shortcuts/init!`) and watches it via `sg/watch`. With an explicit `ShortcutsRegistry` (or
+   `env`, `rt-ref`, or runtime keyword), watches the resolved registry via `sg/watch`."
+  ([]
+   (when-not rt/*env*
+     (throw (ex-info "shortcuts/entries with no args can only be used in component bind" {})))
+   (sg/watch (resolve-registry! rt/*env*)))
+  ([target]
+   (sg/watch (resolve-registry! target))))
 
 (defn- make-handler [target handler]
   (cond
@@ -547,8 +549,8 @@
 
 (defn use
   "Returns a Shadow-Grove ref initializer for component-scoped shortcuts cleaned up on unmount.
-   Resolves the registry from `env` (installed via `shortcuts/init!`), falling back to `global-shortcuts`.
-   Handlers may be fns `(fn [dom-ev])`, event keywords, event maps, or `deftx` calls.
+   Resolves the registry from `rt-ref` via `env` (installed by `shortcuts/init!`), falling back to
+   `global-shortcuts`. Handlers may be fns `(fn [dom-ev])`, event keywords, event maps, or `deftx` calls.
    Forms:
      (ref _ (shortcuts/use \"mod+k\" ::open-palette! {:description \"Open palette\"}))
      (ref _ (shortcuts/use [[\"mod+k\" ::open-palette!] [\"esc\" ::close!]]))"

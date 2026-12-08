@@ -350,19 +350,19 @@
               [::toast/fx [:clear]]]
              (::sg/fx out)))))
 
-  (testing "toast/init! configures rt-ref, ::sg/env-init, fx-env execution, and hot-reload reuse"
+  (testing "toast/init! configures rt-ref without ::sg/env-init, supports fx-env execution, and hot-reload reuse"
     (let [rt-ref (sg/get-runtime ::toast-unit-test-rt)
           _ (is (nil? (toast/get-manager rt-ref)))
           _ (is (thrown? js/Error (toast/add! rt-ref {:title "Missing"})))
           res (toast/init! rt-ref {:limit 2 :default-duration 5000})
           mgr (toast/get-manager rt-ref)
-          env-init-fns (::sg/env-init @rt-ref)
-          root-env (reduce (fn [e f] (f e)) {::sg/runtime-ref rt-ref} env-init-fns)]
+          root-env {::sg/runtime-ref rt-ref}]
       (is (identical? rt-ref res))
       (is (some? mgr))
+      (is (empty? (::sg/env-init @rt-ref)))
       (is (identical? mgr (toast/get-manager root-env)))
       (is (identical? mgr (toast/get-manager ::toast-unit-test-rt)))
-      (is (= 1 (count env-init-fns)))
+      (is (nil? (toast/get-manager {::toast/manager mgr})))
 
       ;; Direct ops work with rt-ref, root-env, and fx-env (map with :transact!)
       (is (= "a" (toast/add! root-env {:id "a" :title "Alpha"})))
@@ -371,24 +371,26 @@
         (is (= [] (::sg/fx fx-env)) "fx-env executes immediately rather than queueing ::sg/fx"))
       (is (= ["a" "b"] (mapv :id @mgr)))
 
-      ;; Repeated toast/init! updates config in place without replacing manager or stacking env-init
+      ;; Repeated toast/init! updates config in place without replacing manager or touching env-init
       (toast/init! rt-ref {:limit 4 :default-duration 3000})
       (is (identical? mgr (toast/get-manager rt-ref)))
-      (is (= 1 (count (::sg/env-init @rt-ref))))
+      (is (empty? (::sg/env-init @rt-ref)))
       (is (= ["a" "b"] (mapv :id @mgr)))
       (toast/add! rt-ref {:id "c" :title "Gamma"})
       (toast/add! rt-ref {:id "d" :title "Delta"})
       (is (= ["a" "b" "c" "d"] (mapv :id @mgr)) "configured :limit 4 applied in place")
 
-      ;; Missing key in env throws
+      ;; Missing rt-ref in env throws
       (is (thrown? js/Error (toast/clear! {})))
       (toast/clear! rt-ref)
       (is (empty? @mgr))))
 
-  (testing "viewport-primitive mirrors manager from :env into :items and cleans up watch on destroy"
-    (let [mgr (toast/create-toast-manager {:limit 3 :default-duration 5000})
+  (testing "viewport-primitive resolves manager via rt-ref in :env into :items and cleans up watch on destroy"
+    (let [rt-ref (sg/get-runtime ::toast-vp-unit-test-rt)
+          _ (toast/init! rt-ref {:limit 3 :default-duration 5000})
+          mgr (toast/get-manager rt-ref)
           _ (toast/add! mgr {:id "pre" :title "Pre-existing"})
-          inst (store/create-instance toast/viewport-primitive {} {:env {::toast/manager mgr}})]
+          inst (store/create-instance toast/viewport-primitive {} {:env {::sg/runtime-ref rt-ref}})]
       (is (= ["pre"] (mapv :id (:items @(:store inst)))))
       (toast/add! mgr {:id "post" :title "Post"})
       (is (= ["pre" "post"] (mapv :id (:items @(:store inst)))))
