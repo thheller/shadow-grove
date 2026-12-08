@@ -41,6 +41,7 @@
     [shadow.arborist.protocols :as ap]
     [shadow.cljs.modern :as modern]
     [shadow.grove.components :as comp]
+    [shadow.grove.devtools.protocols :as devp]
     [shadow.grove.protocols :as gp]
     [shadow.grove.runtime :as rt]
     [shadow.grove.ui.dom :as dom]
@@ -49,42 +50,71 @@
     [shadow.grove.ui.store :as store]))
 
 ;; ============================================================================
-;; 1. Pending Phase-2 Binding Queue (Flushed on Component Update & Microtask)
+;; 1. Pending Phase-2 Binding Queue (Scoped to Component / WhenPresentNode)
 ;; ============================================================================
 
-(defonce pending-binds (atom {})) ;; inst-id -> [fn ...]
-(defonce microtask-scheduled (volatile! false))
+(defprotocol IPhase2Queue
+  (-queue-phase2! [this binding]))
 
-(defn flush-pending!
-  "Synchronously runs any queued Phase-2 bindings for `inst`."
-  [inst]
-  (when inst
-    (let [id (:id inst)
-          fns (get @pending-binds id)]
-      (when (seq fns)
-        (swap! pending-binds dissoc id)
-        (doseq [f fns]
-          (f))))))
+(declare PartBinding WhenPresentNode)
+
+(defonce ^:private comp-pending (js/WeakMap.)) ;; ManagedComponent -> #js [PartBinding ...]
+(defonce ^:private standalone-pending (volatile! []))
+(defonce ^:private standalone-scheduled (volatile! false))
+
+(defn- flush-component! [comp]
+  (when comp
+    (loop []
+      (when-let [^js arr (.get comp-pending comp)]
+        (.delete comp-pending comp)
+        (dotimes [i (.-length arr)]
+          (let [^PartBinding b (aget arr i)]
+            (.run-phase2! b)))
+        (recur)))))
 
 (defn flush!
-  "Public helper to flush all queued part bindings immediately (useful in deterministic tests)."
+  "Flushes any queued standalone (non-component) part bindings immediately.
+   Component-owned bindings flush synchronously on `dom-entered!` and component updates."
   []
-  (let [all @pending-binds]
-    (when (seq all)
-      (reset! pending-binds {})
-      (doseq [[_ fns] all
-              f fns]
-        (f)))))
+  (loop []
+    (let [all @standalone-pending]
+      (when (seq all)
+        (vreset! standalone-pending [])
+        (doseq [^PartBinding b all]
+          (.run-phase2! b))
+        (recur)))))
 
-(defn queue-bind! [inst f]
-  (let [id (:id inst)]
-    (swap! pending-binds update id (fnil conj []) f)
-    (when-not @microtask-scheduled
-      (vreset! microtask-scheduled true)
-      (rt/microtask
-        (fn []
-          (vreset! microtask-scheduled false)
-          (flush!))))))
+(defn- queue-component-bind! [^comp/ManagedComponent comp binding]
+  (let [^js arr (or (.get comp-pending comp)
+                    (let [a #js []]
+                      (.set comp-pending comp a)
+                      a))]
+    (.push arr binding))
+  (.add-after-render-effect-once comp ::flush-binds
+    (fn [_]
+      (flush-component! comp))))
+
+(defn- queue-standalone-bind! [binding]
+  (vswap! standalone-pending conj binding)
+  (when-not @standalone-scheduled
+    (vreset! standalone-scheduled true)
+    (rt/microtask
+      (fn []
+        (vreset! standalone-scheduled false)
+        (flush!)))))
+
+(defn- queue-part-bind! [env binding]
+  (let [pnode (::present-node env)
+        comp (::comp/component env)]
+    (cond
+      (and pnode (identical? comp (.-owner-comp ^WhenPresentNode pnode)))
+      (-queue-phase2! pnode binding)
+
+      comp
+      (queue-component-bind! comp binding)
+
+      :else
+      (queue-standalone-bind! binding))))
 
 ;; ============================================================================
 ;; 2. Grove Event Dispatch & Runtime Hooks
@@ -124,15 +154,14 @@
     (set! inst init-inst))
 
   gp/IRefDidUpdate
-  (-ref-did-update! [_ _env _did-render?]
-    (flush-pending! inst))
+  (-ref-did-update! [_ env _did-render?]
+    (flush-component! (::comp/component env)))
 
   gp/IRefDestroy
   (-ref-destroy! [_]
     (doseq [[_ unsub] watches]
       (unsub))
     (set! watches {})
-    (swap! pending-binds dissoc (:id inst))
     (store/destroy-instance! inst))
 
   cljs.core/IDeref
@@ -412,7 +441,7 @@
   (field ^boolean phase2-done? false)
   (field cleanups [])
 
-  (constructor [this target-el resolved]
+  (constructor [this env target-el resolved]
     (let [r-inst (:inst resolved)
           r-slot (:slot resolved)
           r-props (or (:props resolved) {})
@@ -432,7 +461,7 @@
       (set! live-ch l-ch)
       (dom/apply-attrs! target-el init-attrs a-ch)
       (dom/apply-attrs! target-el init-live l-ch)
-      (queue-bind! r-inst #(.run-phase2! this))))
+      (queue-part-bind! env this)))
 
   Object
   (matches? [_ resolved]
@@ -527,7 +556,7 @@
 (defonce el-single-part (js/WeakMap.))
 (defonce el-multi-parts (js/WeakMap.))
 
-(defn handle-ui-part-attr [_env ^js node _oval nval]
+(defn handle-ui-part-attr [env ^js node _oval nval]
   (let [^PartBinding prev-rec (.get el-single-part node)
         resolved (resolve-part-spec nval)]
     (cond
@@ -543,9 +572,9 @@
       (do
         (when prev-rec
           (.unmount! prev-rec))
-        (.set el-single-part node (PartBinding. node resolved))))))
+        (.set el-single-part node (PartBinding. env node resolved))))))
 
-(defn handle-ui-parts-attr [_env ^js node _oval nval]
+(defn handle-ui-parts-attr [env ^js node _oval nval]
   (let [prev-map (or (.get el-multi-parts node) {})
         resolved-list (if (sequential? nval)
                         (into [] (keep resolve-part-spec) nval)
@@ -568,7 +597,7 @@
                                (do
                                  (.update-props! existing (:props r))
                                  (assoc acc k existing))
-                               (assoc acc k (PartBinding. node r))))))
+                               (assoc acc k (PartBinding. env node r))))))
                        {}
                        next-entries)]
         (.set el-multi-parts node next-map)))))
@@ -591,6 +620,7 @@
     body-or-fn))
 
 (modern/defclass WhenPresentNode
+  (field owner-comp)
   (field inst)
   (field slot)
   (field props)
@@ -599,14 +629,19 @@
   (field ^boolean present? false)
   (field last-state nil)
   (field ^boolean entered? false)
+  (field ^boolean deferred-reconcile? false)
+  (field ^boolean destroyed? false)
+  (field pending-binds nil)
   (field unsub nil)
 
   (constructor [this env slot-spec init-body]
     (let [{:keys [inst slot props]} (resolve-part-spec slot-spec)
-          r (common/managed-root env)
+          comp (::comp/component env)
+          r (common/managed-root (assoc env ::present-node this))
           init-present? (store/part-present? inst slot props)
           init-state (when (and init-present? (fn? init-body))
                        (store/part-state inst slot props))]
+      (set! owner-comp comp)
       (set! this -inst inst)
       (set! this -slot slot)
       (set! this -props props)
@@ -617,36 +652,61 @@
       (set! unsub
         (store/part-subscribe inst slot props
           (fn [{:keys [live-only?]}]
-            (when-not live-only?
-              (.reconcile! this)))))
+            (when (and (not live-only?) (not destroyed?))
+              (if (and comp (identical? rt/*slot-provider* comp))
+                (do
+                  (set! deferred-reconcile? true)
+                  (.add-after-render-effect-once ^comp/ManagedComponent comp this
+                    (fn [_]
+                      (when (and deferred-reconcile? (not destroyed?))
+                        (set! deferred-reconcile? false)
+                        (.reconcile! this)))))
+                (.reconcile! this))))))
       (when init-present?
         (ap/update! r (if (fn? init-body) (init-body init-state) init-body)))))
 
+  IPhase2Queue
+  (-queue-phase2! [_ binding]
+    (when-not pending-binds
+      (set! pending-binds #js []))
+    (.push ^js pending-binds binding))
+
   Object
-  (reconcile! [_]
-    (let [now-present? (store/part-present? inst slot props)]
-      (cond
-        (and now-present? (not present?))
-        (let [st (when (fn? body-or-fn) (store/part-state inst slot props))]
-          (set! present? true)
-          (set! last-state st)
-          (ap/update! root (if (fn? body-or-fn) (body-or-fn st) body-or-fn))
-          (when entered?
-            (flush-pending! inst)))
+  (flush-pending! [_]
+    (loop []
+      (when-let [^js arr pending-binds]
+        (set! pending-binds nil)
+        (dotimes [i (.-length arr)]
+          (let [^PartBinding b (aget arr i)]
+            (.run-phase2! b)))
+        (recur))))
 
-        (and (not now-present?) present?)
-        (do
-          (set! present? false)
-          (set! last-state nil)
-          (ap/update! root nil))
-
-        (and now-present? (fn? body-or-fn))
-        (let [st (store/part-state inst slot props)]
-          (when (not= st last-state)
+  (reconcile! [this]
+    (when-not destroyed?
+      (let [now-present? (store/part-present? inst slot props)]
+        (cond
+          (and now-present? (not present?))
+          (let [st (when (fn? body-or-fn) (store/part-state inst slot props))]
+            (set! present? true)
             (set! last-state st)
-            (ap/update! root (body-or-fn st))
+            (ap/update! root (if (fn? body-or-fn) (body-or-fn st) body-or-fn))
             (when entered?
-              (flush-pending! inst)))))))
+              (.flush-pending! this)))
+
+          (and (not now-present?) present?)
+          (do
+            (set! present? false)
+            (set! pending-binds nil)
+            (set! last-state nil)
+            (ap/update! root nil))
+
+          (and now-present? (fn? body-or-fn))
+          (let [st (store/part-state inst slot props)]
+            (when (not= st last-state)
+              (set! last-state st)
+              (ap/update! root (body-or-fn st))
+              (when entered?
+                (.flush-pending! this))))))))
 
   ap/IManaged
   (dom-first [_]
@@ -655,11 +715,11 @@
   (dom-insert [_ parent anchor]
     (ap/dom-insert root parent anchor))
 
-  (dom-entered! [_]
+  (dom-entered! [this]
     (set! entered? true)
     (ap/dom-entered! root)
     (when present?
-      (flush-pending! inst)))
+      (.flush-pending! this)))
 
   (supports? [_ next]
     (and (instance? WhenPresentSeed next)
@@ -669,7 +729,8 @@
                 (= slot (:slot resolved))
                 (= props (:props resolved))))))
 
-  (dom-sync! [_ ^WhenPresentSeed next]
+  (dom-sync! [this ^WhenPresentSeed next]
+    (set! deferred-reconcile? false)
     (set! body-or-fn (.-body-or-fn next))
     (let [now-present? (store/part-present? inst slot props)]
       (set! present? now-present?)
@@ -678,16 +739,31 @@
           (set! last-state (when (fn? body-or-fn) (store/part-state inst slot props)))
           (ap/update! root (render-present-body inst slot props body-or-fn))
           (when entered?
-            (flush-pending! inst)))
+            (.flush-pending! this)))
         (do
+          (set! pending-binds nil)
           (set! last-state nil)
           (ap/update! root nil)))))
 
   (destroy! [_ dom-remove?]
+    (set! destroyed? true)
+    (set! deferred-reconcile? false)
+    (set! pending-binds nil)
     (when unsub
       (unsub)
       (set! unsub nil))
     (ap/destroy! root dom-remove?)))
+
+(when ^boolean js/goog.DEBUG
+  (extend-protocol devp/ISnapshot
+    WhenPresentNode
+    (snapshot [this ctx]
+      {:type `WhenPresentNode
+       :slot (.-slot this)
+       :present? (.-present? this)
+       :children (if-some [node (.-node ^not-native (.-root this))]
+                   [(devp/snapshot node ctx)]
+                   [])})))
 
 (deftype WhenPresentSeed [slot-spec body-or-fn]
   ap/IConstruct

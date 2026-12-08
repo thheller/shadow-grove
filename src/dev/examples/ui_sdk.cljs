@@ -98,39 +98,34 @@
 ;; ## synchronous cancellation
 ;;
 ;; Any primitive change event can be vetoed synchronously by calling `(ui/cancel! ctrl)`
-;; inside an `event` slot or a `deftx` (pass `ctrl` as the 3rd arg of `sg/run-tx`).
-;; `(ui/canceled? ctrl)` reports whether the active transition was canceled.
+;; inside its `(event ...)` slot, and `(ui/canceled? ctrl)` reports whether the active
+;; transition was canceled. Keep imperative `ctrl` cancellation in `(event ...)` slots
+;; so `deftx` handlers remain pure `tx-env -> tx-env` transitions (or pass a `deftx`
+;; directly in `:on-*` options when you only need a KV update).
 ;;
 ;; The switch below is **uncontrolled** (`{:default-checked? true}`) and read with
 ;; `(bind {:keys [checked?]} (ui/sync! sw))`. When "Lock switch" is checked, the
-;; transaction calls `(ui/cancel! ctrl)` so the primitive skips its internal store write
-;; and preserves its current state. Controlled transactions can inspect `(ui/canceled? ctrl)`
-;; the same way before updating KV tables.
+;; `(event ::switch/checked-change ...)` handler calls `(ui/cancel! ctrl)` so the
+;; primitive skips its internal store write and preserves its current state.
 
 (deftx toggle-lock! []
   [tx-env _ _]
   (update-in tx-env [:sdk :locked?] not))
 
-(deftx guard-switch! [{:keys [value reason source]}]
-  [tx-env _ ctrl]
-  (let [locked? (get-in tx-env [:sdk :locked?])]
-    (when (and locked? ctrl)
+(defc ui-cancel-demo []
+  (ref sw (ui/use switch/primitive {:default-checked? true}))
+
+  (bind locked? (sg/kv-lookup :sdk :locked?))
+  (bind {:keys [checked?]} (ui/sync! sw))
+
+  (event ::switch/checked-change [_ {:keys [value reason source]} ctrl]
+    (when locked?
       (ui/cancel! ctrl))
     (c/log! "guarded switch"
       {:value value
        :reason reason
        :source source
-       :canceled? (boolean (and ctrl (ui/canceled? ctrl)))})
-    tx-env))
-
-(defc ui-cancel-demo []
-  (ref sw (ui/use switch/primitive {:default-checked? true}))
-
-  (event ::switch/checked-change [env ev ctrl]
-    (sg/run-tx env (guard-switch! ev) ctrl))
-
-  (bind locked? (sg/kv-lookup :sdk :locked?))
-  (bind {:keys [checked?]} (ui/sync! sw))
+       :canceled? (ui/canceled? ctrl)}))
 
   (render
     (<< [:div {:class c/$row}

@@ -31,11 +31,11 @@
        (ref rad (ui/use radio/primitive {:default-value :m :name \"size\"}))
        (render
          (<< [:div {:ui/part [rad :group]}
-              (for [k [:s :m :l]]
-                [:button {:ui/part [rad :item {:value k}]}
-                 (ui/when-present [rad :indicator {:value k}]
-                   (<< [:span {:ui/part [rad :indicator {:value k}]} \"*\"]))
-                 (name k)])])))"
+              (sg/each [:s :m :l] identity [k]
+                (<< [:button {:ui/part [rad :item {:value k}]}
+                     (ui/when-present [rad :indicator {:value k}]
+                       (<< [:span {:ui/part [rad :indicator {:value k}]} \"*\"]))
+                     (name k)]))])"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.behavior.layers :as layers]

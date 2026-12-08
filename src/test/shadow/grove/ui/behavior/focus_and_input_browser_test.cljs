@@ -3,7 +3,8 @@
    shortcuts, input history, and `bind-hold!`."
   (:require
     [cljs.test :as t :refer (deftest is)]
-    [shadow.grove.ui.test-helpers :refer (wait-ms run-steps! dispatch-key! dispatch-focus-event! dispatch-pointer!)]
+    [shadow.grove :as sg :refer (defc deftx <<)]
+    [shadow.grove.ui.test-helpers :refer (wait-ms mount-test! run-steps! dispatch-key! dispatch-focus-event! dispatch-pointer!)]
     [shadow.grove.ui.behavior.focus :as focus]
     [shadow.grove.ui.behavior.layers :as layers]
     [shadow.grove.ui.behavior.repeat :as repeat]
@@ -226,3 +227,62 @@
         (shortcuts/set-platform! nil)
         (.remove inp)
         (.remove modal)))))
+
+(deftx record-shortcut-tx! []
+  [tx-env _ _]
+  (update-in tx-env [:ui :tx-count] (fnil inc 0)))
+
+(defc ui-shortcut-child [ev-log]
+  (ref _ (shortcuts/use
+           [["mod+p" ::child-ev! {:description "Child Event"}]
+            ["mod+y" (record-shortcut-tx!) {:description "Tx Shortcut"}]]))
+  (event ::child-ev! [_ _ _]
+    (swap! ev-log inc))
+  (render (<< [:span {:data-test "sc-child"} "Child"])))
+
+(defc ui-shortcut-host [show-child? ev-log]
+  (bind active? (sg/watch show-child?))
+  (bind entries (shortcuts/entries))
+  (bind tx-count (sg/kv-lookup :ui :tx-count))
+  (render
+    (<< [:div
+         [:span {:data-test "sc-count"} (str (count entries))]
+         [:span {:data-test "sc-tx"} (str tx-count)]
+         (when active?
+           (ui-shortcut-child ev-log))])))
+
+(deftest shortcuts-env-init-use-and-reactive-entries-test
+  (let [show-child? (atom true)
+        ev-log (atom 0)
+        {:keys [rt-ref q unmount!]}
+        (mount-test! {:ui {:tx-count 0}}
+          #(shortcuts/init! %)
+          (ui-shortcut-host show-child? ev-log))]
+    (shortcuts/set-platform! :other)
+    (t/async done
+      (run-steps! done
+        (fn []
+          (shortcuts/set-platform! nil)
+          (shortcuts/destroy-shortcuts! rt-ref)
+          (unmount!))
+        [(fn []
+           (is (= "2" (.-textContent (q "[data-test='sc-count']")))
+               "(shortcuts/entries) reflects registered shortcuts via sg/env-watch")
+           ;; Dispatch mod+p -> fires component (event ::child-ev! ...)
+           (.dispatchEvent js/document.body
+             (js/KeyboardEvent. "keydown" #js {:key "p" :code "KeyP" :ctrlKey true :bubbles true :cancelable true}))
+           ;; Dispatch mod+y -> fires deftx record-shortcut-tx!
+           (.dispatchEvent js/document.body
+             (js/KeyboardEvent. "keydown" #js {:key "y" :code "KeyY" :ctrlKey true :bubbles true :cancelable true}))
+           (wait-ms 30))
+         (fn []
+           (is (= 1 @ev-log) "component shortcut event handler fired")
+           (is (= "1" (.-textContent (q "[data-test='sc-tx']"))) "deftx shortcut handler ran")
+           ;; Unmounting child cleans up both shortcuts & updates (shortcuts/entries)
+           (reset! show-child? false))
+         (fn []
+           (is (= "0" (.-textContent (q "[data-test='sc-count']")))
+               "unmounting child cleaned up shortcuts and updated sg/env-watch")
+           (.dispatchEvent js/document.body
+             (js/KeyboardEvent. "keydown" #js {:key "p" :code "KeyP" :ctrlKey true :bubbles true :cancelable true}))
+           (is (= 1 @ev-log) "destroyed component shortcut no longer fires"))]))))

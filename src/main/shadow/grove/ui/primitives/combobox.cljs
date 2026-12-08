@@ -99,8 +99,7 @@
   (field element-fn)
   (field props-fn)
   (field parts-fn)
-  (field emit-event)
-  (field event-ns)
+  (field dispatch-fn)
   (field listbox)
   (field selection)
   (field popup)
@@ -158,8 +157,7 @@
       (set! element-fn el-fn)
       (set! props-fn (:props ctx))
       (set! parts-fn (:parts ctx))
-      (set! emit-event (:emit-event ctx))
-      (set! event-ns (:event-ns ctx))
+      (set! dispatch-fn (:dispatch ctx))
       (set! listbox lb)
       (set! selection sel)
       (set! popup pop)
@@ -364,17 +362,10 @@
             q (str/trim (or (:query st) ""))
             opts (options-fn)
             c-props (or (props-fn :create) {})
-            cb (or (:on-create c-props) (:on-create opts))
             r (or reason :item-press)
-            src (or (when event (dom/source-of event)) :programmatic)]
-        (cond
-          (fn? cb) (cb env q {:reason r :source src :event event})
-          (and (some? cb) (fn? emit-event)) (emit-event cb {:query q :value q :reason r :source src} event)
-          (and event-ns (fn? emit-event))
-          (emit-event {:e (keyword event-ns "create") :e/bubble? false}
-            {:query q :value q :reason r :source src}
-            event))
-        (when-not (:inline? st)
+            canceled? (dispatch-fn :on-create q
+                        {:reason r :event event :cb (:on-create c-props) :payload {:query q}})]
+        (when-not (or canceled? (:inline? st))
           (if (:multiple? st)
             (when (and (not (:keep-query? opts)) (= q (str/trim (or (:query (store/store-get store)) ""))))
               (store/store-set! store {:dirty? false})

@@ -3,7 +3,8 @@
    async-options, preferences, color-scheme, pointer-kind, and mobile viewport behaviors."
   (:require
     [cljs.test :as t :refer (deftest is)]
-    [shadow.grove.ui.test-helpers :refer (wait-ms run-steps! dispatch-key!)]
+    [shadow.grove :as sg :refer (defc <<)]
+    [shadow.grove.ui.test-helpers :refer (wait-ms mount-test! run-steps! dispatch-key!)]
     [shadow.grove.ui.behavior.async-options :as async-options]
     [shadow.grove.ui.behavior.inline-edit :as inline-edit]
     [shadow.grove.ui.behavior.mobile :as mobile]
@@ -161,3 +162,75 @@
            (is (true? (:unseen? (stick/stick-state stb))) "appended content while scrolled up marks :unseen?")
            (stick/stick-scroll-to-bottom! stb)
            (is (true? (:following? (stick/stick-state stb)))))]))))
+
+(defc ui-behaviors-grove-harness [^:stable load-fn aborted-ref ao-ref stb-ref virt-ref]
+  (ref ao (async-options/create-async-options load-fn {:debounce 15}))
+  (ref stb (stick/create-stick-to-bottom {:initial? true}))
+  (ref virt (virtualizer/create-virtualizer {:count (constantly 10) :estimate (constantly 30)}))
+  (bind density (sg/env-watch ::density))
+  (bind ao-state (sg/watch ao))
+  (bind stb-state (sg/watch stb))
+  (bind virt-state (sg/watch virt))
+  (bind _ (do
+            (reset! ao-ref ao)
+            (reset! stb-ref stb)
+            (reset! virt-ref virt)))
+  (render
+    (<< [:div
+         [:span {:data-test "pref-val"} (:value density)]
+         [:span {:data-test "ao-status"} (name (:status ao-state))]
+         [:span {:data-test "stb-follow"} (str (:following? stb-state))]
+         [:span {:data-test "virt-size"} (str (:size virt-state))]])))
+
+(deftest behaviors-grove-reactive-and-destroy-test
+  (let [aborted-ref (atom 0)
+        ao-ref (atom nil)
+        stb-ref (atom nil)
+        virt-ref (atom nil)
+        ls (prefs/create-local-storage "sg-ui-env-pref-test")
+        _ (prefs/storage-remove! ls)
+        load-fn (fn [q {:keys [signal]}]
+                  (js/Promise.
+                    (fn [resolve]
+                      (.addEventListener signal "abort" #(swap! aborted-ref inc))
+                      (js/setTimeout #(resolve [(str q "-res")]) 80))))
+        {:keys [rt-ref q unmount!]}
+        (mount-test! nil
+          #(prefs/init! % ::density
+             (fn []
+               (prefs/create-preference
+                 {:attribute "data-density"
+                  :values ["compact" "comfortable"]
+                  :default-value "comfortable"
+                  :storage ls})))
+          (ui-behaviors-grove-harness load-fn aborted-ref ao-ref stb-ref virt-ref))]
+    (t/async done
+      (run-steps! done
+        (fn []
+          (prefs/storage-remove! ls)
+          (unmount!))
+        [(fn []
+           (is (= "comfortable" (.-textContent (q "[data-test='pref-val']"))))
+           (is (= "idle" (.-textContent (q "[data-test='ao-status']"))))
+           (is (= "true" (.-textContent (q "[data-test='stb-follow']"))))
+           (is (= "300" (.-textContent (q "[data-test='virt-size']"))))
+           ;; IDeref works directly on all behaviors
+           (is (= "comfortable" (:value @(get-in @rt-ref [::prefs/prefs ::density] (prefs/pref-get (::density (reduce (fn [e f] (f e)) {} (::sg/env-init @rt-ref))))))))
+           ;; Updating env pref invalidates sg/env-watch!
+           (let [pref (::density (reduce (fn [e f] (f e)) {} (::sg/env-init @rt-ref)))]
+             (prefs/pref-set! pref "compact"))
+           ;; Start an async query, then trigger unmount to verify IRefDestroy cancels in-flight fetch
+           (async-options/async-set-query! @ao-ref "hello")
+           (stick/stick-release! @stb-ref)
+           (wait-ms 30))
+         (fn []
+           (is (= "compact" (.-textContent (q "[data-test='pref-val']"))))
+           (is (= "loading" (.-textContent (q "[data-test='ao-status']"))))
+           (is (= "false" (.-textContent (q "[data-test='stb-follow']"))))
+           ;; Virtualizer measure + destroy cleans up resizes ResizeObserver
+           (let [row (js/document.createElement "div")]
+             (virtualizer/virtual-measure @virt-ref 0 row)
+             (is (some? (.-resizes ^js @virt-ref))))
+           (unmount!)
+           (is (= 1 @aborted-ref) "unmount via IRefDestroy canceled in-flight async fetch")
+           (is (nil? (.-resizes ^js @virt-ref)) "IRefDestroy disconnected virtualizer ResizeObserver"))]))))

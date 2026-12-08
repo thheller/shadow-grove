@@ -12,7 +12,9 @@
      (stick-subscribe s listener) -> unsub-fn
      (stick-connect s el) -> disconnect-fn
      (stick-scroll-to-bottom! s & [{:keys [behavior]}])
-     (stick-release! s) (stick-prepend! s)
+     (stick-release! s) (stick-prepend! s) (stick-destroy! s)
+   - `StickToBottom` implements `IDeref`, `IWatchable` (`sg/watch`), and `IRefDestroy`
+     (disconnects active scroller listeners/observers on unmount).
 
    Usage in `store/define-primitive` (or standalone):
      :api (fn [ctx]
@@ -22,7 +24,8 @@
              :jump-btn {:press (fn [{:keys [api]} _]
                                  (stick/stick-scroll-to-bottom! api {:behavior :smooth}))}}"
   (:require
-    [shadow.cljs.modern :as modern]))
+    [shadow.cljs.modern :as modern]
+    [shadow.grove.protocols :as gp]))
 
 (defn- editing-target? [^js target]
   (boolean
@@ -50,6 +53,8 @@
   (field threshold-val 24)
   (field on-change-fn)
   (field listeners)
+  (field watches {})
+  (field active-disconnect nil)
   (field scroller nil)
   (field ours nil)
   (field ^number last-top 0.0)
@@ -66,12 +71,43 @@
       (set! threshold-val threshold)
       (set! on-change-fn on-change)
       (set! listeners (js/Set.))
+      (set! watches {})
+      (set! active-disconnect nil)
       (set! scroller nil)
       (set! ours nil)
       (set! last-top 0.0)
       (set! last-height 0.0)
       (set! anchor nil)
       (set! pinned nil)))
+
+  cljs.core/IDeref
+  (-deref [_] state)
+
+  cljs.core/IWatchable
+  (-notify-watches [this _oldval _newval]
+    this)
+  (-add-watch [this k f]
+    (when-let [old-unsub (get watches k)]
+      (old-unsub))
+    (let [prev-ref (volatile! state)
+          unsub (.subscribe this
+                  (fn []
+                    (let [prev @prev-ref
+                          nxt state]
+                      (when (not= prev nxt)
+                        (vreset! prev-ref nxt)
+                        (f k this prev nxt)))))]
+      (set! watches (assoc watches k unsub)))
+    this)
+  (-remove-watch [this k]
+    (when-let [unsub (get watches k)]
+      (unsub)
+      (set! watches (dissoc watches k)))
+    this)
+
+  gp/IRefDestroy
+  (-ref-destroy! [this]
+    (.destroy! this))
 
   Object
   (distance [_ ^js el]
@@ -177,6 +213,8 @@
     (fn [] (.delete listeners listener)))
 
   (connect [this ^js el]
+    (when active-disconnect
+      (active-disconnect))
     (set! scroller el)
     (.. el -style (setProperty "overflow-anchor" "none"))
     (let [^js view (.-defaultView (.-ownerDocument el))
@@ -225,16 +263,31 @@
       (when (:following? state)
         (.to-end! this el nil))
       (set! last-top (.-scrollTop el))
-      (fn []
-        (when sizes (.disconnect sizes))
-        (when mo (.disconnect mo))
-        (.removeEventListener el "scroll" on-scroll)
-        (.removeEventListener el "wheel" on-intent)
-        (.removeEventListener el "touchmove" on-intent)
-        (.removeEventListener el "keydown" on-intent)
-        (when (identical? scroller el)
-          (set! scroller nil)
-          (set! pinned nil)))))
+      (let [done? (volatile! false)
+            cleanup-fn (fn cleanup-fn []
+                         (when-not @done?
+                           (vreset! done? true)
+                           (when sizes (.disconnect sizes))
+                           (when mo (.disconnect mo))
+                           (.removeEventListener el "scroll" on-scroll)
+                           (.removeEventListener el "wheel" on-intent)
+                           (.removeEventListener el "touchmove" on-intent)
+                           (.removeEventListener el "keydown" on-intent)
+                           (when (identical? scroller el)
+                             (set! scroller nil)
+                             (set! pinned nil))
+                           (when (identical? active-disconnect cleanup-fn)
+                             (set! active-disconnect nil))))]
+        (set! active-disconnect cleanup-fn)
+        cleanup-fn)))
+
+  (destroy! [_]
+    (when active-disconnect
+      (active-disconnect))
+    (doseq [[_ unsub] watches]
+      (unsub))
+    (set! watches {})
+    (.clear listeners))
 
   (scroll-to-bottom! [this {:keys [behavior]}]
     (.set-state! this {:following? true})
@@ -267,3 +320,4 @@
   ([^StickToBottom s opts] (.scroll-to-bottom! s opts)))
 (defn stick-release! [^StickToBottom s] (.release! s))
 (defn stick-prepend! [^StickToBottom s] (.prepend! s))
+(defn stick-destroy! [^StickToBottom s] (.destroy! s))

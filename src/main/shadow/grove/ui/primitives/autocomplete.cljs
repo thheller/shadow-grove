@@ -72,8 +72,7 @@
   (field change-fn)
   (field commit-fn)
   (field element-fn)
-  (field emit-event)
-  (field event-ns)
+  (field dispatch-fn)
   (field listbox)
   (field popup)
   (field ^boolean settle-queued? false)
@@ -117,8 +116,7 @@
       (set! change-fn (:change ctx))
       (set! commit-fn (:commit ctx))
       (set! element-fn el-fn)
-      (set! emit-event (:emit-event ctx))
-      (set! event-ns (:event-ns ctx))
+      (set! dispatch-fn (:dispatch ctx))
       (set! listbox lb)
       (set! popup pop)
       (set! settle-queued? false)
@@ -206,17 +204,8 @@
 
   (submit! [_ ^js event]
     (let [val (:value (store/store-get store))
-          opts (options-fn)
-          cb (:on-submit opts)
-          src (if event (dom/source-of event) :programmatic)]
-      (cond
-        (fn? cb) (cb env val {:reason :submit :source src :event event})
-        (and (some? cb) (fn? emit-event)) (emit-event cb {:value val :reason :submit :source src} event)
-        (and event-ns (fn? emit-event))
-        (emit-event {:e (keyword event-ns "submit") :e/bubble? false}
-          {:value val :reason :submit :source src}
-          event))
-      (not (and event (.-defaultPrevented event)))))
+          canceled? (dispatch-fn :on-submit val {:reason :submit :event event})]
+      (not (or canceled? (and event (.-defaultPrevented event))))))
 
   (select-item! [this k ^js event]
     (when (.editable? this)

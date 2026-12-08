@@ -507,11 +507,12 @@
 
 (defn make-dispatch
   "Creates `(fn [callback-kw value details] -> canceled?)` for cancelable non-state actions
-   (like `:on-delete` or `:on-create`). Returns true when the callback/handler called `(ui/cancel! ctrl)`
-   or `(:cancel! details)`."
+   (like `:on-delete`, `:on-create`, or `:on-submit`). `details` may include `:cb` (callback/event
+   override from part props) and `:payload` (extra keys merged into emitted event maps).
+   Returns true when the callback/handler called `(ui/cancel! ctrl)` or `(:cancel! details)`."
   [ctx source-resolver]
   (let [{:keys [env options emit-event event-ns swap-cancel!]} ctx]
-    (fn [cb-key val {:keys [reason event source] :as details}]
+    (fn [cb-key val {:keys [reason event source cb payload] :as details}]
       (let [canceled-ref (volatile! false)
             prev-cancel (when swap-cancel! (swap-cancel! canceled-ref))
             r (or reason :imperative)
@@ -519,26 +520,27 @@
                     (resolve-source reason
                       (when source-resolver #(source-resolver event))))
             opts (options)
-            cb (get opts cb-key)]
+            cb (if (some? cb) cb (get opts cb-key))]
         (try
           (cond
             (fn? cb)
-            (let [cb-details (assoc (or details {})
-                               :reason r
-                               :source src
-                               :cancel! (fn [] (vreset! canceled-ref true))
-                               :canceled? (fn [] @canceled-ref))]
+            (let [cb-details (-> (or details {})
+                                 (dissoc :cb :payload)
+                                 (assoc :reason r
+                                        :source src
+                                        :cancel! (fn [] (vreset! canceled-ref true))
+                                        :canceled? (fn [] @canceled-ref)))]
               (cb env val cb-details))
 
             (and (some? cb) (fn? emit-event))
-            (emit-event cb {:value val :reason r :source src} event)
+            (emit-event cb (merge {:value val :reason r :source src} payload) event)
 
             (and (nil? cb) event-ns (fn? emit-event))
             (let [n (name cb-key)
                   ev-name (if (str/starts-with? n "on-") (subs n 3) n)
                   ev-id (keyword event-ns ev-name)]
               (emit-event {:e ev-id :e/bubble? false}
-                {:value val :reason r :source src}
+                (merge {:value val :reason r :source src} payload)
                 event)))
           (finally
             (when swap-cancel! (swap-cancel! prev-cancel))))
@@ -839,7 +841,6 @@
   (field store)
   (field api nil)
   (field ctx nil)
-  (field base-opts)
   (field opts)
   (field parts {})
   (field aliases {})
@@ -863,7 +864,6 @@
       (set! id inst-id)
       (set! prim-name (:name prim))
       (set! store st)
-      (set! base-opts clean-opts)
       (set! opts clean-opts)
       (set! destroyed? false)
       (set! destroying? false)
@@ -936,7 +936,6 @@
        :store store
        :api api
        :ctx ctx
-       :base-opts base-opts
        nil))
     ([_ k not-found]
      (case k
@@ -946,7 +945,6 @@
        :store store
        :api api
        :ctx ctx
-       :base-opts base-opts
        not-found)))
 
   IInstance
@@ -958,10 +956,8 @@
           (run-sync-step! primitive store on-options next-opts)))))
 
   (-sync-dynamic-options! [this dynamic-opts]
-    (let [merged (if (seq dynamic-opts)
-                   (merge base-opts dynamic-opts)
-                   base-opts)]
-      (-sync-options! this merged)))
+    (when (seq dynamic-opts)
+      (-sync-options! this (merge opts dynamic-opts))))
 
   (-destroy! [_]
     (when-not destroyed?
@@ -1038,8 +1034,8 @@
   (-sync-options! inst next-opts))
 
 (defn sync-dynamic-options!
-  "Merges dynamic `dynamic-opts` on top of the instance's static `:base-opts` (from `ref` init)
-   and runs `sync-options!`. Preserves static callbacks, bounds, and configuration."
+  "Merges `dynamic-opts` into the instance's current options and runs `sync-options!` when changed.
+   Preserves initial options and options synced by earlier calls unless overridden."
   [inst dynamic-opts]
   (-sync-dynamic-options! inst dynamic-opts))
 

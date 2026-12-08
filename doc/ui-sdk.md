@@ -141,21 +141,18 @@ Split **static lifecycle setup** (`ref`), **reactive dynamic syncing** (`ui/sync
                  [:div {:class $thumb :aria-label "Volume" :ui/part [vol-slider :thumb]}]]]))])))
 ```
 
-### 2.2 Synchronous Cancellation via `(ui/cancel! ctrl)`
+### 2.2 Synchronous Cancellation via `(ui/cancel! ctrl)` & Direct `deftx` Options
 
-Primitive events dispatch synchronously inside `make-change`, and `sg/run-tx` executes `deftx` synchronously as well (forwarding `ctrl` via `(sg/run-tx env (set-dialog-open! ev) ctrl)` into the `deftx`'s 3rd arg `[tx-env _ ctrl]`). To veto an uncontrolled transition or inspect cancellation state, call `(ui/cancel! ctrl)` / `(ui/canceled? ctrl)`:
+Primitive change events dispatch synchronously inside `make-change`, allowing component `(event ...)` slots to veto an uncontrolled transition or inspect cancellation state via `(ui/cancel! ctrl)` / `(ui/canceled? ctrl)`:
 
 ```clojure
-(deftx set-dialog-open! [{:keys [value reason]}]
-  [tx-env _ ctrl]
-  (let [block? (and (not value)
-                    (= :outside-press reason)
-                    (get-in tx-env [:ui :unsaved-changes?]))]
-    (when (and block? ctrl)
-      (ui/cancel! ctrl))
-    (cond-> tx-env
-      (not block?) (assoc-in [:ui :dialog-open?] value))))
+(event ::dialog/open-change [env {:keys [value reason] :as ev} ctrl]
+  (if (and (not value) (= :outside-press reason) unsaved-changes?)
+    (ui/cancel! ctrl)
+    (sg/run-tx env (set-dialog-open! value))))
 ```
+
+Keep imperative `(ui/cancel! ctrl)` calls inside `(event ...)` handlers rather than inside `deftx` transactions so transactions remain pure `tx-env -> tx-env` functions (controlled components backed by KV naturally guard transitions in `deftx` by deciding whether to update state). For simple KV updates that do not need component locals, you can pass a `deftx` directly in `:on-*` options (e.g. `(ui/use switch/primitive {:on-checked-change (set-notifications!)})`), skipping the `(event ...)` bridge altogether.
 
 If you need an event to bubble up to a parent component or runtime `reg-event`, pass an explicit keyword or map via the `:on-*` option (e.g. `{:on-checked-change ::my-parent-event}` or `{:on-checked-change {:e ::my-event :slot :mute}}`).
 

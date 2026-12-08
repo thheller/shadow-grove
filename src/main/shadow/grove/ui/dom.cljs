@@ -188,33 +188,45 @@
          :programmatic-focus? false
          :window-left? false}))
 
+(defonce ^:private modality-cleanups (volatile! nil))
+
 (defn track-input!
-  "Lazily installs document-level capture listeners to track input modality."
+  "Lazily installs window-level capture listeners to track input modality."
   []
   (when (and (exists? js/window) (not (:installed? @modality-state)))
-    (swap! modality-state assoc :installed? true)
-    (.addEventListener js/window "keydown"
-      (fn [^js e]
-        (swap! modality-state assoc :window-left? false)
-        (when-not (or (.-metaKey e) (.-ctrlKey e) (.-altKey e))
-          (swap! modality-state assoc :last-source :keyboard :keyboard? true)))
-      true)
-    (.addEventListener js/window "pointerdown"
-      (fn [^js e]
-        (let [pt (case (.-pointerType e)
-                   "touch" :touch
-                   "pen" :pen
-                   :mouse)]
-          (swap! modality-state assoc :last-source pt :keyboard? false :window-left? false)))
-      true)
-    (.addEventListener js/window "touchstart"
-      (fn [_]
-        (swap! modality-state assoc :last-source :touch :keyboard? false :window-left? false))
-      #js {:capture true :passive true})
-    (.addEventListener js/window "blur"
-      (fn [^js e]
-        (when (identical? js/window (.-target e))
-          (swap! modality-state assoc :window-left? true))))))
+    (let [on-key (fn [^js e]
+                   (swap! modality-state assoc :window-left? false)
+                   (when-not (or (.-metaKey e) (.-ctrlKey e) (.-altKey e))
+                     (swap! modality-state assoc :last-source :keyboard :keyboard? true)))
+          on-ptr (fn [^js e]
+                   (let [pt (case (.-pointerType e)
+                              "touch" :touch
+                              "pen" :pen
+                              :mouse)]
+                     (swap! modality-state assoc :last-source pt :keyboard? false :window-left? false)))
+          on-touch (fn [_]
+                     (swap! modality-state assoc :last-source :touch :keyboard? false :window-left? false))
+          on-blur (fn [^js e]
+                    (when (identical? js/window (.-target e))
+                      (swap! modality-state assoc :window-left? true)))]
+      (swap! modality-state assoc :installed? true)
+      (.addEventListener js/window "keydown" on-key true)
+      (.addEventListener js/window "pointerdown" on-ptr true)
+      (.addEventListener js/window "touchstart" on-touch #js {:capture true :passive true})
+      (.addEventListener js/window "blur" on-blur)
+      (vreset! modality-cleanups
+        [#(.removeEventListener js/window "keydown" on-key true)
+         #(.removeEventListener js/window "pointerdown" on-ptr true)
+         #(.removeEventListener js/window "touchstart" on-touch #js {:capture true :passive true})
+         #(.removeEventListener js/window "blur" on-blur)]))))
+
+(defn untrack-input!
+  "Removes window-level input modality listeners installed by `track-input!` (useful in tests)."
+  []
+  (doseq [off @modality-cleanups]
+    (off))
+  (vreset! modality-cleanups nil)
+  (swap! modality-state assoc :installed? false))
 
 (defn synthetic-pointer-event? [^js e]
   (boolean
@@ -284,7 +296,7 @@
 
 (defn get-el-channels [^js el]
   (or (.get channel-store el)
-      (let [m (atom empty-el-state)]
+      (let [m (volatile! empty-el-state)]
         (.set channel-store el m)
         m)))
 
@@ -461,7 +473,7 @@
                       #{}
                       author-owned)]
         (when (or (seq newly-owned) (seq cleared))
-          (swap! ch-atom
+          (vswap! ch-atom
             (fn [st0]
               (let [s1 (normalize-el-state st0)
                     s2 (reduce-kv
@@ -653,7 +665,7 @@
                        (empty? applied')
                        (empty? applied-style'))
                 (.delete channel-store el)
-                (reset! ch-atom next-state)))))))))
+                (vreset! ch-atom next-state)))))))))
 
 (defn apply-attrs!
   "Patches `attrs-map` onto `el` under `channel`, reconciling across all channels on `el`:

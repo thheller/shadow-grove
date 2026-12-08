@@ -108,7 +108,7 @@
         (is (= :b (:value @(:store inst))))
         (store/destroy-instance! inst)))
 
-    (testing "sync-dynamic-options! merges dynamic keys over static :base-opts from ref init"
+    (testing "sync-dynamic-options! merges dynamic keys cumulatively over current opts"
       (let [seen (atom [])
             inst (store/create-instance demo-prim
                    {:on-value-change (fn [_env v _] (swap! seen conj v))}
@@ -117,10 +117,16 @@
         (store/sync-dynamic-options! inst {:value :a})
         (is (= :a (:value @(:store inst))))
         (set-val! :b {:reason :press})
-        (is (= [:b] @seen) "static :on-value-change from :base-opts preserved")
+        (is (= [:b] @seen) "initial :on-value-change preserved")
         (is (= :a (:value @(:store inst))) "dynamic :value made instance controlled")
+        (store/sync-dynamic-options! inst {:on-value-change (fn [_env v _] (swap! seen conj [:v2 v]))})
+        (set-val! :c {:reason :press})
+        (is (= [:b [:v2 :c]] @seen) "updated callback applies while preserving prior :value")
+        (is (= :a (:value @(:store inst))) "previously synced :value is preserved")
         (store/sync-dynamic-options! inst {:value :b})
         (is (= :b (:value @(:store inst))))
+        (set-val! :c {:reason :press})
+        (is (= [:b [:v2 :c] [:v2 :c]] @seen) "later :value sync preserves prior :on-value-change")
         (store/destroy-instance! inst)))
 
     (testing "nested reentrant change supersedes outer ask without clobbering"

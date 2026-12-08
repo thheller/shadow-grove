@@ -398,3 +398,67 @@
       (is (= ["pre" "post"] (mapv :id (:items @(:store inst))))
           "destroyed viewport stops watching manager")
       (toast/clear! mgr))))
+
+(deftest grouped-toggle-and-cancelable-dispatch-test
+  (testing "grouped toggle dispatches ::toggle/pressed-change and supports cancelation & keyword overrides"
+    (let [emit-log (atom [])
+          veto? (atom false)
+          inst-ref (volatile! nil)
+          grp (store/create-instance toggle/group-primitive {:default-value [] :multiple? true} {})
+          t-def (store/create-instance toggle/primitive {:group grp :value :a}
+                  {:emit-event (fn [ev payload _]
+                                 (swap! emit-log conj [ev (:value payload) (:reason payload)])
+                                 (when @veto?
+                                   (p/-cancel! @inst-ref)))})
+          t-kw (store/create-instance toggle/primitive {:group grp :value :b :on-pressed-change ::grp-toggle!}
+                 {:emit-event (fn [ev payload _]
+                                (swap! emit-log conj [ev (:value payload) (:reason payload)]))})]
+      (vreset! inst-ref t-def)
+      ;; Toggle t-def on -> emits non-bubbling ::toggle/pressed-change
+      (is (true? (p/-toggle-checked! (:api t-def) {:reason :press})))
+      (is (= [:a] (p/-value (:api grp))))
+      ;; Toggle t-kw on -> emits ::grp-toggle!
+      (is (true? (p/-toggle-checked! (:api t-kw) {:reason :press})))
+      (is (= [:a :b] (p/-value (:api grp))))
+      (is (= [[{:e ::toggle/pressed-change :e/bubble? false} true :press]
+              [::grp-toggle! true :press]]
+             @emit-log))
+      ;; Veto toggling t-def off via p/-cancel! (simulating (ui/cancel! ctrl))
+      (reset! veto? true)
+      (is (false? (p/-toggle-checked! (:api t-def) {:reason :press})))
+      (is (= [:a :b] (p/-value (:api grp))) "canceled grouped toggle did not mutate group")
+      (store/destroy-instance! t-kw)
+      (store/destroy-instance! t-def)
+      (store/destroy-instance! grp)))
+
+  (testing "autocomplete submit! and combobox trigger-create! honor cancelation via dispatch"
+    (let [submitted (atom [])
+          ac (store/create-instance autocomplete/primitive
+               {:default-value "Query"
+                :on-submit (fn [_ val {:keys [cancel!]}]
+                             (swap! submitted conj val)
+                             (when (= val "Block")
+                               (cancel!)))}
+               {})
+          ^js ac-api (:api ac)]
+      (is (true? (.submit! ac-api nil)))
+      (p/-set-value! ac-api "Block" {:reason :imperative})
+      (is (false? (.submit! ac-api nil)) "canceled :on-submit returns false")
+      (is (= ["Query" "Block"] @submitted))
+      (store/destroy-instance! ac))
+
+    (let [created (atom [])
+          cb (store/create-instance combobox/primitive
+               {:multiple? true
+                :default-open? true
+                :on-create (fn [_ q {:keys [cancel!]}]
+                             (swap! created conj q)
+                             (cancel!))}
+               {})
+          ^js cb-api (:api cb)]
+      (store/store-set! (:store cb) {:query "New Tag"})
+      (.trigger-create! cb-api {:reason :item-press})
+      (is (= ["New Tag"] @created))
+      ;; When :on-create cancels, query must NOT be cleared
+      (is (= "New Tag" (:query @(:store cb))))
+      (store/destroy-instance! cb))))

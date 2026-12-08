@@ -34,8 +34,8 @@
        (render
          (<< [:div {:ui/part [seg :root]}
               [:span {:ui/part [seg :indicator]}]
-              (for [k [:auto :eco :boost]]
-                [:button {:ui/part [seg :item {:value k}]} (name k)])])))"
+              (sg/each [:auto :eco :boost] identity [k]
+                (<< [:button {:ui/part [seg :item {:value k}]} (name k)]))])"
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.behavior.roving :as roving]

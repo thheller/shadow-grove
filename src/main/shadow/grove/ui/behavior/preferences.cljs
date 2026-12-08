@@ -14,15 +14,20 @@
      `color-scheme-get`, `color-scheme-set!`, `color-scheme-subscribe`, `color-scheme-follow`.
    - Pointer kind (`PointerKind`): `(create-pointer-kind opts?)` (`:initial :view`),
      `pointer-kind-of`, `pointer-kind-get`, `pointer-kind-subscribe`, `pointer-kind-follow`.
+   - Runtime wiring: `(init! rt-ref env-key pref-or-fn)` registers a `Preference`/`ColorScheme`/`PointerKind`
+     on `rt-ref` and exposes it in root `env` via `::sg/env-init` for `(sg/env-watch env-key)`.
+   - `Preference`, `ColorScheme`, and `PointerKind` implement `IDeref` + `IWatchable` for `sg/watch`
+     and `sg/env-watch`.
    - Store helper: `follow-in-store!` [get-fn subscribe-fn st state-key].
 
-   Usage (standalone or primitive `:bind`):
-     (def theme (prefs/create-color-scheme {:storage (prefs/create-local-storage \"theme\") :global? true}))
-     ;; In primitive slot `:bind`:
-     (fn [_ {:keys [store]}] (prefs/color-scheme-follow theme store :theme))"
+   Usage (standalone, `sg/env-watch`, or primitive `:bind`):
+     (prefs/init! app ::theme #(prefs/create-color-scheme {:storage (prefs/create-local-storage \"theme\") :global? true}))
+     ;; In a defc component:
+     (bind {:keys [resolved]} (sg/env-watch ::theme))"
   (:require
     [clojure.string :as str]
     [shadow.cljs.modern :as modern]
+    [shadow.grove :as sg]
     [shadow.grove.ui.dom :as dom]
     [shadow.grove.ui.store :as store]))
 
@@ -277,6 +282,7 @@
   (field ^boolean changed? false)
   (field listeners)
   (field unwatch nil)
+  (field watches {})
 
   (constructor [_ opts]
     (let [attr (:attribute opts)
@@ -308,7 +314,33 @@
         (set! peeked ::unset)
         (set! changed? false)
         (set! listeners (js/Set.))
-        (set! unwatch nil))))
+        (set! unwatch nil)
+        (set! watches {}))))
+
+  cljs.core/IDeref
+  (-deref [this]
+    (.get-state this))
+
+  cljs.core/IWatchable
+  (-notify-watches [this _oldval _newval]
+    this)
+  (-add-watch [this k f]
+    (when-let [old-unsub (get watches k)]
+      (old-unsub))
+    (let [prev-ref (volatile! (.get-state this))
+          unsub (.subscribe this
+                  (fn [next-st]
+                    (let [prev @prev-ref]
+                      (vreset! prev-ref next-st)
+                      (when (not= prev next-st)
+                        (f k this prev next-st)))))]
+      (set! watches (assoc watches k unsub)))
+    this)
+  (-remove-watch [this k]
+    (when-let [unsub (get watches k)]
+      (unsub)
+      (set! watches (dissoc watches k)))
+    this)
 
   Object
   (valid? [_ v]
@@ -476,6 +508,7 @@
   (field last-system nil)
   (field unwatch-choice nil)
   (field on-system-cb nil)
+  (field watches {})
 
   (constructor [this opts]
     (let [o (or opts {})
@@ -505,6 +538,7 @@
       (set! listeners (js/Set.))
       (set! last-system nil)
       (set! unwatch-choice nil)
+      (set! watches {})
       (set! on-system-cb
         (fn []
           (let [sys (.system-now this)]
@@ -513,6 +547,31 @@
               (when (and (not= sys "unknown") (fn? on-system-change-fn))
                 (on-system-change-fn sys))
               (.notify! this)))))))
+
+  cljs.core/IDeref
+  (-deref [this]
+    (.get-state this))
+
+  cljs.core/IWatchable
+  (-notify-watches [this _oldval _newval]
+    this)
+  (-add-watch [this k f]
+    (when-let [old-unsub (get watches k)]
+      (old-unsub))
+    (let [prev-ref (volatile! (.get-state this))
+          unsub (.subscribe this
+                  (fn [next-st]
+                    (let [prev @prev-ref]
+                      (vreset! prev-ref next-st)
+                      (when (not= prev next-st)
+                        (f k this prev next-st)))))]
+      (set! watches (assoc watches k unsub)))
+    this)
+  (-remove-watch [this k]
+    (when-let [unsub (get watches k)]
+      (unsub)
+      (set! watches (dissoc watches k)))
+    this)
 
   Object
   (shared [_]
@@ -646,6 +705,7 @@
   (field view-opt)
   (field listeners)
   (field notify-cb nil)
+  (field watches {})
 
   (constructor [this opts]
     (let [o (or opts {})
@@ -658,11 +718,37 @@
       (set! state init-st)
       (set! view-opt (:view o))
       (set! listeners (js/Set.))
+      (set! watches {})
       (set! notify-cb
         (fn []
           (let [nxt (.get-state this)]
             (doseq [l (js/Array.from listeners)]
               (l nxt)))))))
+
+  cljs.core/IDeref
+  (-deref [this]
+    (.get-state this))
+
+  cljs.core/IWatchable
+  (-notify-watches [this _oldval _newval]
+    this)
+  (-add-watch [this k f]
+    (when-let [old-unsub (get watches k)]
+      (old-unsub))
+    (let [prev-ref (volatile! (.get-state this))
+          unsub (.subscribe this
+                  (fn [next-st]
+                    (let [prev @prev-ref]
+                      (vreset! prev-ref next-st)
+                      (when (not= prev next-st)
+                        (f k this prev next-st)))))]
+      (set! watches (assoc watches k unsub)))
+    this)
+  (-remove-watch [this k]
+    (when-let [unsub (get watches k)]
+      (unsub)
+      (set! watches (dissoc watches k)))
+    this)
 
   Object
   (shared [_]
@@ -703,3 +789,21 @@
 (defn pointer-kind-get [^PointerKind pk] (.get-state pk))
 (defn pointer-kind-subscribe [^PointerKind pk listener] (.subscribe pk listener))
 (defn pointer-kind-follow [^PointerKind pk st state-key] (.follow pk st state-key))
+
+(defn init!
+  "Registers a `Preference`, `ColorScheme`, or `PointerKind` (or 0-arg factory fn) on `rt-ref`
+   and exposes it in root `env` under `env-key` via `::sg/env-init` for `(sg/env-watch env-key)`.
+   Idempotent on hot-reload: preserves an existing instance for `env-key`. Returns `rt-ref`."
+  [rt-ref env-key pref-or-fn]
+  {:pre [(keyword? env-key)]}
+  (let [rt-ref (sg/get-runtime rt-ref)]
+    (when-not (get-in @rt-ref [::prefs env-key])
+      (let [pref (if (fn? pref-or-fn) (pref-or-fn) pref-or-fn)]
+        (swap! rt-ref
+          (fn [rt]
+            (if (get-in rt [::prefs env-key])
+              rt
+              (-> rt
+                  (assoc-in [::prefs env-key] pref)
+                  (update ::sg/env-init conj (fn [env] (assoc env env-key pref)))))))))
+    rt-ref))

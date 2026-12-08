@@ -44,7 +44,8 @@
               (ui/when-present [sel :content]
                 (<< [:div {:ui/part [sel :content]}
                      [:div {:ui/part [sel :list]}
-                      (for [k [:us-east :eu-west]] [:div {:ui/part [sel :item {:value k}]} (name k)])]]))])))"
+                      (sg/each [:us-east :eu-west] identity [k]
+                        (<< [:div {:ui/part [sel :item {:value k}]} (name k)]))]]))])))"
   (:require
     [clojure.string :as str]
     [shadow.cljs.modern :as modern]

@@ -12,7 +12,9 @@
      (virtual-connect v el) -> disconnect-fn
      (virtual-measure v idx el) -> unmeasure-fn
      (virtual-scroll-to-index! v idx & [{:keys [align behavior]}]) ; align: :auto|:start|:end|:center
-     (virtual-refresh! v) (virtual-reset! v) (virtual-set-viewport! v offset viewport)
+     (virtual-refresh! v) (virtual-reset! v) (virtual-destroy! v) (virtual-set-viewport! v offset viewport)
+   - `Virtualizer` implements `IDeref` (`{:items ... :size ...}`), `IWatchable` (`sg/watch`),
+     and `IRefDestroy` (disconnects scroller and resize observers on unmount).
 
    Usage in `store/define-primitive` (or standalone):
      :api (fn [_] (virtualizer/create-virtualizer {:count #(count items) :estimate (constantly 40)}))
@@ -20,7 +22,8 @@
              :item     {:bind (fn [el {:keys [api props]}]
                                 (virtualizer/virtual-measure api (:index props) el))}}"
   (:require
-    [shadow.cljs.modern :as modern]))
+    [shadow.cljs.modern :as modern]
+    [shadow.grove.protocols :as gp]))
 
 (modern/defclass Virtualizer
   (field count-fn)
@@ -34,6 +37,8 @@
   (field end-threshold 10)
   (field sizes)
   (field listeners)
+  (field watches {})
+  (field active-disconnect nil)
   (field scroller nil)
   (field ^number offset 0.0)
   (field ^number viewport 0.0)
@@ -58,6 +63,8 @@
     (set! end-threshold (if (number? (:end-threshold opts)) (:end-threshold opts) 10))
     (set! sizes {})
     (set! listeners (js/Set.))
+    (set! watches {})
+    (set! active-disconnect nil)
     (set! scroller nil)
     (set! offset 0.0)
     (set! viewport 0.0)
@@ -69,6 +76,37 @@
     (set! measured (js/Map.))
     (set! resizes nil)
     (set! elements (js/Map.)))
+
+  cljs.core/IDeref
+  (-deref [this]
+    {:items (.items this)
+     :size (.size this)})
+
+  cljs.core/IWatchable
+  (-notify-watches [this _oldval _newval]
+    this)
+  (-add-watch [this k f]
+    (when-let [old-unsub (get watches k)]
+      (old-unsub))
+    (let [prev-ref (volatile! (-deref this))
+          unsub (.subscribe this
+                  (fn []
+                    (let [prev @prev-ref
+                          nxt (-deref this)]
+                      (when (not= prev nxt)
+                        (vreset! prev-ref nxt)
+                        (f k this prev nxt)))))]
+      (set! watches (assoc watches k unsub)))
+    this)
+  (-remove-watch [this k]
+    (when-let [unsub (get watches k)]
+      (unsub)
+      (set! watches (dissoc watches k)))
+    this)
+
+  gp/IRefDestroy
+  (-ref-destroy! [this]
+    (.destroy! this))
 
   Object
   (size-of [_ idx]
@@ -193,6 +231,8 @@
     (fn [] (.delete listeners listener)))
 
   (connect [this ^js el]
+    (when active-disconnect
+      (active-disconnect))
     (set! scroller el)
     (let [on-scroll (fn [_]
                       (.read-scroller! this)
@@ -204,11 +244,18 @@
                      r))]
       (.addEventListener el "scroll" on-scroll #js {:passive true})
       (on-scroll nil)
-      (fn []
-        (.removeEventListener el "scroll" on-scroll)
-        (when ro (.disconnect ro))
-        (when (identical? scroller el)
-          (set! scroller nil)))))
+      (let [done? (volatile! false)
+            cleanup-fn (fn cleanup-fn []
+                         (when-not @done?
+                           (vreset! done? true)
+                           (.removeEventListener el "scroll" on-scroll)
+                           (when ro (.disconnect ro))
+                           (when (identical? scroller el)
+                             (set! scroller nil))
+                           (when (identical? active-disconnect cleanup-fn)
+                             (set! active-disconnect nil))))]
+        (set! active-disconnect cleanup-fn)
+        cleanup-fn)))
 
   (measure [this idx ^js el]
     (if-not el
@@ -236,7 +283,23 @@
             (when (and (some? shown) (identical? (.get elements shown) el))
               (.delete elements shown))
             (when resizes
-              (.unobserve resizes el)))))))
+              (.unobserve resizes el)
+              (when (zero? (.-size measured))
+                (.disconnect ^js resizes)
+                (set! resizes nil))))))))
+
+  (destroy! [_]
+    (when active-disconnect
+      (active-disconnect))
+    (when resizes
+      (.disconnect ^js resizes)
+      (set! resizes nil))
+    (.clear measured)
+    (.clear elements)
+    (doseq [[_ unsub] watches]
+      (unsub))
+    (set! watches {})
+    (.clear listeners))
 
   (scroll-to-index! [this idx {:keys [align behavior] :or {align :auto}}]
     (.layout! this)
@@ -299,6 +362,7 @@
   ([^Virtualizer v idx opts] (.scroll-to-index! v idx opts)))
 (defn virtual-refresh! [^Virtualizer v] (.refresh! v))
 (defn virtual-reset! [^Virtualizer v] (.reset! v))
+(defn virtual-destroy! [^Virtualizer v] (.destroy! v))
 (defn virtual-set-viewport!
   "Sets offset & viewport programmatically (useful in headless/Node tests)."
   [^Virtualizer v offset viewport]

@@ -518,6 +518,7 @@
   (field store)
   (field options-fn)
   (field change-fn)
+  (field dispatch-fn)
   (field env)
   (field scope-unsub nil)
   (field active-group nil)
@@ -532,6 +533,7 @@
       (set! store st)
       (set! options-fn opt-fn)
       (set! change-fn (:change ctx))
+      (set! dispatch-fn (:dispatch ctx))
       (set! env (:env ctx))
       (set! scope-unsub nil)
       (set! active-group nil)
@@ -567,16 +569,8 @@
                               (when u1 (u1))))
           (follow!)))))
 
-  (fire-pressed-hook! [_ pressed? {:keys [reason event]}]
-    (let [opts (options-fn)
-          cb (:on-pressed-change opts)
-          canceled? (volatile! false)]
-      (when (fn? cb)
-        (cb env pressed? {:reason (or reason :imperative)
-                          :event event
-                          :cancel! #(vreset! canceled? true)
-                          :canceled? #(deref canceled?)}))
-      (not @canceled?)))
+  (fire-pressed-hook! [_ pressed? details]
+    (not (dispatch-fn :on-pressed-change pressed? details)))
 
   (bind-scope! [_ ^js el]
     (let [opts (options-fn)

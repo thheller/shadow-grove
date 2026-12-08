@@ -3,7 +3,8 @@
    non-bubbling/cancelable events, multi-channel `:ui/parts`, author attrs/IDs, and DOM visibility)."
   (:require
     [cljs.test :as t :refer (deftest is)]
-    [shadow.grove :as sg :refer (defc <<)]
+    [shadow.grove :as sg :refer (defc deftx <<)]
+    [shadow.grove.devtools.protocols :as devp]
     [shadow.grove.ui.test-helpers :refer (wait-ms mount-test! run-steps!)]
     [shadow.grove.ui :as ui]
     [shadow.grove.ui.dom :as dom]
@@ -389,3 +390,189 @@
         (is (false? (dom/el-usable? inert-child))))
       (finally
         (.remove host)))))
+
+(def dup-probe-prim
+  (store/define-primitive
+    {:name ::dup-probe
+     :state (fn [_] {:ok true})
+     :slots {:root {:bind (fn [el {:keys [id props]}]
+                            (let [log (:log props)]
+                              (swap! log conj [:bind id (.-isConnected el)])
+                              #(swap! log conj [:unbind id])))}}}))
+
+(defc ui-dup-a [events]
+  (ref p (ui/use dup-probe-prim {:id "shared-id"}))
+  (render (<< [:div {:data-test "dup-a" :ui/part [p :root {:log events}]}])))
+
+(defc ui-dup-b [events]
+  (ref p (ui/use dup-probe-prim {:id "shared-id"}))
+  (render (<< [:div {:data-test "dup-b" :ui/part [p :root {:log events}]}])))
+
+(defc ui-dup-pair [show-b? events]
+  (bind b? (sg/watch show-b?))
+  (render (<< [:div (ui-dup-a events) (when b? (ui-dup-b events))])))
+
+(deftest duplicate-explicit-id-phase2-isolation-test
+  (let [events (atom [])
+        show-b? (atom true)
+        {:keys [unmount!]} (mount-test! (ui-dup-pair show-b? events))]
+    (t/async done
+      (run-steps! done unmount!
+        [(fn []
+           (is (= [[:bind "shared-id" true] [:bind "shared-id" true]] @events)
+               "both duplicate-id instances bound independently")
+           (reset! events [])
+           (reset! show-b? false))
+         (fn []
+           (is (= [[:unbind "shared-id"]] @events)
+               "destroying second instance only unbinds second instance"))]))))
+
+(def suspense-probe-prim
+  (store/define-primitive
+    {:name ::suspense-probe
+     :state (fn [_] {})
+     :slots {:root {:bind (fn [^js el {:keys [props]}]
+                            (let [events (:events props)]
+                              (swap! events conj {:connected? (.-isConnected el)})
+                              #(swap! events conj :unbound)))}}}))
+
+(defc ui-suspense-part [events]
+  (ref p (ui/use suspense-probe-prim))
+  (render (<< [:div {:data-test "suspense-part" :ui/part [p :root {:events events}]} "Ready Part"])))
+
+(defc ui-suspense-gate [ready?]
+  (bind ok? (sg/watch ready?))
+  (hook (when-not ok? (sg/suspend!)))
+  (render (<< [:span {:data-test "suspense-done"} "Loaded"])))
+
+(defc ui-suspense-host [ready? events]
+  (render
+    (<< [:div
+         (sg/suspense {:fallback (<< [:span {:data-test "suspense-fb"} "Loading"])}
+           (<< [:div (ui-suspense-part events) (ui-suspense-gate ready?)]))])))
+
+(deftest suspense-offscreen-phase2-gating-test
+  (let [ready? (atom false)
+        events (atom [])
+        {:keys [q unmount!]} (mount-test! (ui-suspense-host ready? events))]
+    (t/async done
+      (run-steps! done unmount!
+        [(fn []
+           (is (some? (q "[data-test='suspense-fb']")) "suspense fallback is visible")
+           (is (empty? @events) ":bind must NOT run while offscreen/suspended")
+           (reset! ready? true)
+           (wait-ms 40))
+         (fn []
+           (is (nil? (q "[data-test='suspense-fb']")))
+           (is (some? (q "[data-test='suspense-done']")))
+           (is (= [{:connected? true}] @events)
+               ":bind runs once unsuspended & inserted into DOM with isConnected=true"))]))))
+
+(defc ui-wp-child [item mounts]
+  (render
+    (swap! mounts conj item)
+    (<< [:span {:data-test "wp-item"} (str item)])))
+
+(defc ui-wp-host [state-ref mounts]
+  (ref dlg (ui/use dialog/primitive))
+  (ref static-dlg (ui/use dialog/primitive))
+  (bind {:keys [open? item]} (sg/watch state-ref))
+  (hook (ui/sync! dlg {:open? open?}))
+  (hook (ui/sync! static-dlg {:open? open?}))
+  (render
+    (<< [:div
+         (ui/when-present [dlg :content]
+           (<< [:div {:data-test "wp-content" :ui/part [dlg :content]}
+                (ui-wp-child item mounts)]))
+         (ui/when-present [static-dlg :content]
+           (<< [:div {:data-test "wp-static" :ui/part [static-dlg :content]} "Static"]))])))
+
+(deftest when-present-no-stale-mount-static-reconcile-and-snapshot-test
+  (let [state-ref (atom {:open? false :item nil})
+        mounts (atom [])
+        {:keys [q ^js host unmount!]} (mount-test! (ui-wp-host state-ref mounts))]
+    (t/async done
+      (run-steps! done unmount!
+        [(fn []
+           (is (nil? (q "[data-test='wp-content']")))
+           (is (nil? (q "[data-test='wp-static']")))
+           (is (empty? @mounts))
+           ;; Verify WhenPresentNode extends ISnapshot under goog.DEBUG
+           (let [comp-node (-> host .-sg$root .-root .-node)
+                 frag-node (-> comp-node .-root .-node)
+                 wp-node (some #(when (instance? ui/WhenPresentNode %) %) (array-seq (.-exports frag-node)))]
+             (is (some? wp-node))
+             (is (satisfies? devp/ISnapshot wp-node))
+             (is (= {:type `ui/WhenPresentNode :slot :content :present? false :children []}
+                    (devp/snapshot wp-node {}))))
+           (swap! state-ref assoc :open? true :item :ready))
+         (fn []
+           (is (some? (q "[data-test='wp-content']")))
+           (is (some? (q "[data-test='wp-static']")) "static when-present body still mounts via after-render")
+           (is (= [:ready] @mounts)
+               "WhenPresentNode must NOT mount stale item nil before owner render"))]))))
+
+(deftx multi-sync-tx! [tag]
+  [tx-env {:keys [value]} _]
+  (-> tx-env
+      (assoc-in [:ui :last-tag] tag)
+      (assoc-in [:ui :checked?] value)))
+
+(defc ui-multi-sync-switch [tag-ref]
+  (ref sw (ui/use switch/primitive))
+  (bind tag (sg/watch tag-ref))
+  (bind checked? (sg/kv-lookup :ui :checked?))
+  (hook (ui/sync! sw {:checked? checked?}))
+  (hook (ui/sync! sw {:on-checked-change (multi-sync-tx! tag)}))
+  (render
+    (<< [:button {:data-test "multi-sync-btn" :ui/part [sw :root]} "Toggle"])))
+
+(deftest cumulative-multi-slot-sync-and-deftx-option-test
+  (let [tag-ref (atom :alpha)
+        {:keys [rt-ref q unmount!]} (mount-test! {:ui {:checked? false :last-tag nil}} (ui-multi-sync-switch tag-ref))]
+    (t/async done
+      (run-steps! done unmount!
+        [(fn []
+           (.click (q "[data-test='multi-sync-btn']")))
+         (fn []
+           (is (= true (get-in @rt-ref [::sg/kv :ui :checked?])))
+           (is (= :alpha (get-in @rt-ref [::sg/kv :ui :last-tag])))
+           (is (= "true" (.getAttribute (q "[data-test='multi-sync-btn']") "aria-checked")))
+           ;; Updating only tag re-runs the callback hook without clobbering :checked?
+           (reset! tag-ref :beta))
+         (fn []
+           (is (= "true" (.getAttribute (q "[data-test='multi-sync-btn']") "aria-checked"))
+               "re-running second ui/sync! hook preserves :checked? from first hook")
+           (.click (q "[data-test='multi-sync-btn']")))
+         (fn []
+           (is (= false (get-in @rt-ref [::sg/kv :ui :checked?])))
+           (is (= :beta (get-in @rt-ref [::sg/kv :ui :last-tag])))
+           (is (= "false" (.getAttribute (q "[data-test='multi-sync-btn']") "aria-checked"))))]))))
+
+(deftx direct-tx-switch! []
+  [tx-env {:keys [value reason source]} _]
+  (assoc-in tx-env [:ui :last-switch] {:value value :reason reason :source source}))
+
+(defc ui-direct-tx-switch []
+  (ref sw (ui/use switch/primitive {:on-checked-change (direct-tx-switch!)}))
+  (bind last-sw (sg/kv-lookup :ui :last-switch))
+  (render
+    (<< [:div
+         [:button {:data-test "direct-tx-btn" :ui/part [sw :root]} "Switch"]
+         [:span {:data-test "direct-tx-val"} (pr-str last-sw)]])))
+
+(deftest direct-deftx-option-and-dom-untrack-input-test
+  (let [{:keys [rt-ref q unmount!]} (mount-test! {:ui {:last-switch nil}} (ui-direct-tx-switch))]
+    (t/async done
+      (run-steps! done unmount!
+        [(fn []
+           (.click (q "[data-test='direct-tx-btn']")))
+         (fn []
+           (let [recorded (get-in @rt-ref [::sg/kv :ui :last-switch])]
+             (is (true? (:value recorded)))
+             (is (= :press (:reason recorded)))
+             (is (keyword? (:source recorded))))
+           (dom/untrack-input!)
+           (is (false? (:installed? @dom/modality-state)))
+           (dom/track-input!)
+           (is (true? (:installed? @dom/modality-state))))]))))
