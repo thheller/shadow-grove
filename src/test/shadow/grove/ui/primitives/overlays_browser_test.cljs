@@ -125,7 +125,7 @@
                  ^js toast-vp (q "[data-test='toast-vp']")]
              (is (some? alert-el) "Nested Alert Dialog mounted")
              (is (= "alertdialog" (.getAttribute alert-el "role")))
-             (is (= 2 (count (layers/active-layers))) "2 active modal layers")
+             (is (= 2 (count (layers/active-layers rt-ref))) "2 active modal layers")
              (is (some? (.closest open-alert-btn "[inert]"))
                  "nested modal marks outer dialog controls inert")
              (is (some? (.closest open-dlg-btn "[inert]"))
@@ -158,7 +158,7 @@
 
          (fn []
            (let [^js open-dlg-btn (q "[data-test='open-dlg']")]
-             (is (zero? (count (layers/active-layers))) "0 active layers after closing all dialogs")
+             (is (zero? (count (layers/active-layers rt-ref))) "0 active layers after closing all dialogs")
              (is (nil? (.closest open-dlg-btn "[inert]"))
                  "page background inert released after closing outer dialog")
              (is (identical? open-dlg-btn (dom/active-element))

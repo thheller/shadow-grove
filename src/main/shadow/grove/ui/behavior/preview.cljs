@@ -84,7 +84,7 @@
         (let [done? (.write-val! this nxt d)]
           (when (and done? (some? nxt) (= (:reason d) :list-navigation))
             (let [lbl (.label-of this nxt)]
-              (dom/announce!
+              (dom/announce! (:env ctx)
                 (if (fn? message-fn)
                   (message-fn lbl)
                   (str "Previewing " lbl ". Enter to keep it.")))))

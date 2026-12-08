@@ -3,7 +3,8 @@
    async-options, preferences, color-scheme, pointer-kind, and mobile viewport behaviors."
   (:require
     [cljs.test :as t :refer (deftest is)]
-    [shadow.grove :as sg :refer (defc <<)]
+    [shadow.grove :as sg :refer (defc deftx <<)]
+    [shadow.grove.ui :as ui]
     [shadow.grove.ui.test-helpers :refer (wait-ms mount-test! run-steps! dispatch-key!)]
     [shadow.grove.ui.behavior.async-options :as async-options]
     [shadow.grove.ui.behavior.inline-edit :as inline-edit]
@@ -11,6 +12,7 @@
     [shadow.grove.ui.behavior.preferences :as prefs]
     [shadow.grove.ui.behavior.scroll-picker :as scroll-picker]
     [shadow.grove.ui.behavior.stick-to-bottom :as stick]
+    [shadow.grove.ui.behavior.undo :as undo]
     [shadow.grove.ui.behavior.virtualizer :as virtualizer]
     [shadow.grove.ui.store :as store]))
 
@@ -163,30 +165,44 @@
            (stick/stick-scroll-to-bottom! stb)
            (is (true? (:following? (stick/stick-state stb)))))]))))
 
-(defc ui-behaviors-grove-harness [^:stable load-fn aborted-ref ao-ref stb-ref virt-ref]
+(deftx cycle-density-tx! []
+  [tx-env _ _]
+  (prefs/cycle-pref! tx-env ::density))
+
+(defc ui-behaviors-grove-harness [^:stable load-fn aborted-ref ao-ref stb-ref virt-ref undo-ref]
   (ref ao (async-options/create-async-options load-fn {:debounce 15}))
   (ref stb (stick/create-stick-to-bottom {:initial? true}))
   (ref virt (virtualizer/create-virtualizer {:count (constantly 10) :estimate (constantly 30)}))
-  (bind density (sg/env-watch ::density))
+  (ref stack (undo/create-undo-stack "init"))
+  (bind density (prefs/watch ::density))
+  (bind sheet? (mobile/sheet?))
   (bind ao-state (sg/watch ao))
   (bind stb-state (sg/watch stb))
   (bind virt-state (sg/watch virt))
+  (bind undo-state (sg/watch stack))
   (bind _ (do
             (reset! ao-ref ao)
             (reset! stb-ref stb)
-            (reset! virt-ref virt)))
+            (reset! virt-ref virt)
+            (reset! undo-ref stack)))
   (render
     (<< [:div
          [:span {:data-test "pref-val"} (:value density)]
+         [:span {:data-test "sheet-val"} (str sheet?)]
          [:span {:data-test "ao-status"} (name (:status ao-state))]
          [:span {:data-test "stb-follow"} (str (:following? stb-state))]
-         [:span {:data-test "virt-size"} (str (:size virt-state))]])))
+         [:span {:data-test "virt-size"} (str (:size virt-state))]
+         [:span {:data-test "undo-flags"} (str (:can-undo? undo-state) ":" (:can-redo? undo-state))]
+         [:div {:data-test "bound-virt" :style {:height "60px" :overflow "auto"} :ui/bind virt}
+          [:div {:style {:height (str (:size virt-state) "px")}}]]
+         [:div {:data-test "bound-stb" :style {:height "60px" :overflow "auto"} :ui/bind stb}]])))
 
 (deftest behaviors-grove-reactive-and-destroy-test
   (let [aborted-ref (atom 0)
         ao-ref (atom nil)
         stb-ref (atom nil)
         virt-ref (atom nil)
+        undo-ref (atom nil)
         ls (prefs/create-local-storage "sg-ui-env-pref-test")
         _ (prefs/storage-remove! ls)
         load-fn (fn [q {:keys [signal]}]
@@ -203,28 +219,37 @@
                   :values ["compact" "comfortable"]
                   :default-value "comfortable"
                   :storage ls})))
-          (ui-behaviors-grove-harness load-fn aborted-ref ao-ref stb-ref virt-ref))]
+          (ui-behaviors-grove-harness load-fn aborted-ref ao-ref stb-ref virt-ref undo-ref))]
     (t/async done
       (run-steps! done
         (fn []
           (prefs/storage-remove! ls)
           (unmount!))
         [(fn []
+           (is (empty? (::sg/env-init @rt-ref)) "prefs/init! stores on rt-ref without ::sg/env-init")
            (is (= "comfortable" (.-textContent (q "[data-test='pref-val']"))))
+           (is (contains? #{"true" "false"} (.-textContent (q "[data-test='sheet-val']"))))
            (is (= "idle" (.-textContent (q "[data-test='ao-status']"))))
            (is (= "true" (.-textContent (q "[data-test='stb-follow']"))))
            (is (= "300" (.-textContent (q "[data-test='virt-size']"))))
-           ;; IDeref works directly on all behaviors
-           (is (= "comfortable" (:value @(get-in @rt-ref [::prefs/prefs ::density] (prefs/pref-get (::density (reduce (fn [e f] (f e)) {} (::sg/env-init @rt-ref))))))))
-           ;; Updating env pref invalidates sg/env-watch!
-           (let [pref (::density (reduce (fn [e f] (f e)) {} (::sg/env-init @rt-ref)))]
-             (prefs/pref-set! pref "compact"))
+           (is (= "false:false" (.-textContent (q "[data-test='undo-flags']"))))
+           (is (identical? (q "[data-test='bound-virt']") (.-scroller ^js @virt-ref))
+               ":ui/bind connected Virtualizer scroller")
+           (is (identical? (q "[data-test='bound-stb']") (.-scroller ^js @stb-ref))
+               ":ui/bind connected StickToBottom scroller")
+           ;; IDeref & get-pref work directly on rt-ref
+           (is (= "comfortable" (:value @(prefs/get-pref rt-ref ::density))))
+           ;; Updating pref via deftx cycle-pref! invalidates (prefs/watch ::density)!
+           (sg/run-tx! rt-ref (cycle-density-tx!))
+           ;; Recording into UndoStack invalidates (sg/watch stack)
+           (undo/record! @undo-ref "edit-1")
            ;; Start an async query, then trigger unmount to verify IRefDestroy cancels in-flight fetch
            (async-options/async-set-query! @ao-ref "hello")
            (stick/stick-release! @stb-ref)
            (wait-ms 30))
          (fn []
            (is (= "compact" (.-textContent (q "[data-test='pref-val']"))))
+           (is (= "true:false" (.-textContent (q "[data-test='undo-flags']"))))
            (is (= "loading" (.-textContent (q "[data-test='ao-status']"))))
            (is (= "false" (.-textContent (q "[data-test='stb-follow']"))))
            ;; Virtualizer measure + destroy cleans up resizes ResizeObserver
@@ -233,4 +258,6 @@
              (is (some? (.-resizes ^js @virt-ref))))
            (unmount!)
            (is (= 1 @aborted-ref) "unmount via IRefDestroy canceled in-flight async fetch")
-           (is (nil? (.-resizes ^js @virt-ref)) "IRefDestroy disconnected virtualizer ResizeObserver"))]))))
+           (is (nil? (.-resizes ^js @virt-ref)) "IRefDestroy disconnected virtualizer ResizeObserver")
+           (is (nil? (.-scroller ^js @virt-ref)) "unmount cleaned up :ui/bind on Virtualizer")
+           (is (nil? (.-scroller ^js @stb-ref)) "unmount cleaned up :ui/bind on StickToBottom"))]))))

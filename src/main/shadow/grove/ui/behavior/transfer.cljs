@@ -72,6 +72,7 @@
   (field value-key)
   (field draft-key)
   (field set-fn)
+  (field env)
   (field order-fn)
   (field accepts-fn)
   (field disabled-fn)
@@ -88,6 +89,7 @@
     (let [st (:store ctx)
           vk (or (:key opts) :lists)
           dk (or (:draft opts) :transfer-draft)]
+      (set! env (:env ctx))
       (set! store st)
       (set! value-key vk)
       (set! draft-key dk)
@@ -161,7 +163,7 @@
                :list llbl
                :position (inc (max 0 (reorder/index-of lst-items k)))
                :total (count lst-items)}]
-      (dom/announce! ((or message-fn transfer-message) msg) {:priority :assertive})))
+      (dom/announce! env ((or message-fn transfer-message) msg) {:priority :assertive})))
 
   (grab! [this k pointer?]
     (let [cur-lists (.value dm)

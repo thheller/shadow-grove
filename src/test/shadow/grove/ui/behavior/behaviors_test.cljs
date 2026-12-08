@@ -6,9 +6,12 @@
   (:require
     [cljs.test :refer (deftest is testing)]
     [shadow.grove :as sg]
+    [shadow.grove.protocols :as gp]
+    [shadow.grove.ui.dom :as dom]
     [shadow.grove.ui.behavior.focus :as focus]
     [shadow.grove.ui.behavior.gesture :as gesture]
     [shadow.grove.ui.behavior.layers :as layers]
+    [shadow.grove.ui.behavior.mobile :as mobile]
     [shadow.grove.ui.behavior.preferences :as prefs]
     [shadow.grove.ui.behavior.reorder :as reorder]
     [shadow.grove.ui.behavior.resize :as resize]
@@ -45,7 +48,25 @@
       (is (= "ABCD" (undo/redo! u)))
       (undo/reset! u "fresh")
       (is (false? (undo/can-undo? u)))
-      (is (false? (undo/can-redo? u))))))
+      (is (false? (undo/can-redo? u)))))
+
+  (testing "UndoStack implements IDeref, IWatchable, and IRefDestroy"
+    (let [u (undo/create-undo-stack "a")
+          seen (atom [])]
+      (is (= {:current "a" :can-undo? false :can-redo? false :index 0 :count 1} @u))
+      (add-watch u ::test (fn [_ _ _ nxt] (swap! seen conj [(:current nxt) (:can-undo? nxt) (:can-redo? nxt)])))
+      (undo/record! u "b")
+      (undo/undo! u)
+      (undo/redo! u)
+      (undo/reset! u "z")
+      (is (= [["b" true false]
+              ["a" false true]
+              ["b" true false]
+              ["z" false false]]
+             @seen))
+      (gp/-ref-destroy! u)
+      (undo/record! u "ignored")
+      (is (= 4 (count @seen)) "IRefDestroy cleared watches"))))
 
 (deftest gesture-physics-kernel-test
   (testing "velocity tracker measures steady velocity and respects stale-after / max-speed"
@@ -126,22 +147,133 @@
     (is (false? (shortcuts/shortcut-allowed? 1 3)))))
 
 (deftest shortcuts-init-test
-  (testing "shortcuts/init! registers on rt-ref without ::sg/env-init and resolves via ::sg/runtime-ref"
-    (let [rt-ref (sg/get-runtime ::shortcuts-unit-test-rt)
-          _ (is (nil? (shortcuts/get-registry rt-ref)))
-          res (shortcuts/init! rt-ref)
-          reg (shortcuts/get-registry rt-ref)]
-      (is (identical? rt-ref res))
+  (testing "shortcuts/init! registers on rt-ref without ::sg/env-init, supports tx-env fx and per-runtime platform"
+    (let [rt-a (sg/get-runtime ::shortcuts-unit-test-rt-a)
+          rt-b (sg/get-runtime ::shortcuts-unit-test-rt-b)
+          _ (is (nil? (shortcuts/get-registry rt-a)))
+          _ (is (thrown? js/Error (shortcuts/list-shortcuts rt-a)))
+          res (shortcuts/init! rt-a {:platform :apple})
+          _ (shortcuts/init! rt-b {:platform :other})
+          reg (shortcuts/get-registry rt-a)]
+      (is (identical? rt-a res))
       (is (some? reg))
-      (is (empty? (::sg/env-init @rt-ref)))
-      (is (identical? reg (::shortcuts/registry @rt-ref)))
-      (is (identical? reg (shortcuts/get-registry {::sg/runtime-ref rt-ref})))
-      (is (identical? reg (shortcuts/get-registry ::shortcuts-unit-test-rt)))
+      (is (empty? (::sg/env-init @rt-a)))
+      (is (identical? reg (::shortcuts/registry @rt-a)))
+      (is (identical? reg (shortcuts/get-registry {::sg/runtime-ref rt-a})))
+      (is (identical? reg (shortcuts/get-registry ::shortcuts-unit-test-rt-a)))
       (is (nil? (shortcuts/get-registry {::shortcuts/registry reg})))
-      (is (identical? rt-ref (shortcuts/init! rt-ref)))
-      (is (identical? reg (shortcuts/get-registry rt-ref)))
+      ;; Per-runtime platform isolation
+      (is (true? (shortcuts/is-apple? rt-a)))
+      (is (false? (shortcuts/is-apple? rt-b)))
+      ;; Hot-reload reconfigures in place without replacing registry
+      (is (identical? rt-a (shortcuts/init! rt-a {:platform :other})))
+      (is (identical? reg (shortcuts/get-registry rt-a)))
+      (is (false? (shortcuts/is-apple? rt-a)))
+      (shortcuts/set-platform! rt-a :apple)
+      (is (true? (shortcuts/is-apple? rt-a)))
+      ;; Pure tx-env queues ::shortcuts/fx
+      (let [tx-out (shortcuts/set-scope! {::sg/fx []} :nav true)]
+        (is (= [[::shortcuts/fx [:set-scope :nav true]]] (::sg/fx tx-out))))
+      ;; Direct fx-env executes immediately
+      (let [fx-env {::sg/fx [] :transact! (fn [_]) ::sg/runtime-ref rt-a}]
+        (shortcuts/set-scope! fx-env :nav true)
+        (is (= [] (::sg/fx fx-env)))
+        (is (true? (shortcuts/scope-active? rt-a :nav)))
+        (is (false? (shortcuts/scope-active? rt-b :nav))))
+      (shortcuts/destroy-shortcuts! rt-a)
+      (shortcuts/destroy-shortcuts! rt-b)
+      (is (nil? (shortcuts/get-registry rt-a))))))
+
+(deftest runtime-scoped-prefs-announcer-layers-text-and-sheet-test
+  (testing "preferences/init! stores solely on rt-ref, supports tx-env fx, cycle-pref!, and IRefDestroy"
+    (let [rt-ref (sg/get-runtime ::prefs-unit-test-rt)
+          _ (is (nil? (prefs/get-pref rt-ref ::density)))
+          _ (prefs/init! rt-ref ::density
+              #(prefs/create-preference {:attribute "data-density"
+                                         :values ["compact" "comfortable" "spacious"]
+                                         :default-value "comfortable"}))
+          p (prefs/get-pref rt-ref ::density)]
+      (is (some? p))
       (is (empty? (::sg/env-init @rt-ref)))
-      (shortcuts/destroy-shortcuts! rt-ref))))
+      (is (identical? p (prefs/get-pref {::sg/runtime-ref rt-ref} ::density)))
+      (let [tx-out (-> {::sg/fx []}
+                       (prefs/set-pref! ::density "compact")
+                       (prefs/cycle-pref! ::density))]
+        (is (= [[::prefs/fx [:set ::density "compact" nil]]
+                [::prefs/fx [:cycle ::density nil]]]
+               (::sg/fx tx-out))))
+      (is (= "spacious" (prefs/cycle-pref! rt-ref ::density)))
+      (is (= "spacious" (:value @p)))
+      (is (= "compact" (prefs/cycle-pref! rt-ref ::density)))
+      (is (true? (prefs/set-pref! {::sg/runtime-ref rt-ref} ::density "comfortable")))
+      (is (= "comfortable" (:value @p)))
+      ;; IRefDestroy clears watches on Preference/ColorScheme/PointerKind
+      (let [seen (atom [])]
+        (add-watch p ::w (fn [_ _ _ nxt] (swap! seen conj (:value nxt))))
+        (prefs/set-pref! rt-ref ::density "compact")
+        (is (= ["compact"] @seen))
+        (gp/-ref-destroy! p)
+        (prefs/set-pref! rt-ref ::density "spacious")
+        (is (= ["compact"] @seen)))))
+
+  (testing "dom/announce! supports per-runtime isolation and pure tx-env fx queueing"
+    (let [rt-a (sg/get-runtime ::announcer-rt-a)
+          rt-b (sg/get-runtime ::announcer-rt-b)
+          log-a (atom [])
+          log-b (atom [])]
+      (dom/init-announcer! rt-a {:announcer (fn [txt prio] (swap! log-a conj [txt prio]))})
+      (dom/set-announcer! rt-b (fn [txt prio] (swap! log-b conj [txt prio])))
+      (let [tx-out (-> {::sg/fx []}
+                       (dom/announce! "Saved")
+                       (dom/announce! "Alert" {:priority :assertive})
+                       (dom/announce! nil))]
+        (is (= [[::dom/announce ["Saved" nil]]
+                [::dom/announce ["Alert" {:priority :assertive}]]]
+               (::sg/fx tx-out))))
+      (dom/announce! {::sg/runtime-ref rt-a} "Hello A")
+      (dom/announce! rt-b "Hello B" {:priority :assertive})
+      (is (= [["Hello A" :polite]] @log-a))
+      (is (= [["Hello B" :assertive]] @log-b))
+      (dom/set-announcer! rt-a nil)
+      (dom/set-announcer! rt-b nil)))
+
+  (testing "layers realms and text match locales are isolated per rt-ref"
+    (let [rt-a (sg/get-runtime ::realm-rt-a)
+          rt-b (sg/get-runtime ::realm-rt-b)
+          pop-a (layers/push-layer! {:active? (constantly true) :modal? true} rt-a)]
+      (try
+        (is (= 1 (count (layers/active-layers rt-a))))
+        (is (= 0 (count (layers/active-layers rt-b))))
+        (finally
+          (pop-a)))
+      (is (= 0 (count (layers/active-layers rt-a)))))
+    (let [rt-tr (sg/get-runtime ::locale-rt-tr)
+          rt-en (sg/get-runtime ::locale-rt-en)]
+      (text/set-match-locale! rt-tr "tr")
+      (text/set-match-locale! rt-en "en")
+      (is (= "ı" (text/fold-text "I" rt-tr)) "Turkish locale folds I -> dotless ı on rt-tr")
+      (is (= "i" (text/fold-text "I" rt-en)) "English locale folds I -> i on rt-en")
+      (text/set-match-locale! rt-tr nil)
+      (text/set-match-locale! rt-en nil)))
+
+  (testing "mobile/create-sheet-media implements IDeref, IWatchable, and IRefDestroy"
+    (let [mql-state (atom {:matches false :listeners []})
+          fake-mql #js {:addEventListener (fn [_ cb] (swap! mql-state update :listeners conj cb))
+                        :removeEventListener (fn [_ cb] (swap! mql-state update :listeners #(filterv (fn [x] (not (identical? x cb))) %)))}
+          _ (js/Object.defineProperty fake-mql "matches"
+              #js {:get (fn [] (:matches @mql-state)) :configurable true})
+          fake-view #js {:matchMedia (fn [_] fake-mql)}
+          sm (mobile/create-sheet-media {:view fake-view})
+          seen (atom [])]
+      (is (false? @sm))
+      (add-watch sm ::w (fn [_ _ _ nxt] (swap! seen conj nxt)))
+      (is (= 1 (count (:listeners @mql-state))))
+      (swap! mql-state assoc :matches true)
+      (doseq [cb (:listeners @mql-state)] (cb))
+      (is (true? @sm))
+      (is (= [true] @seen))
+      (gp/-ref-destroy! sm)
+      (is (= 0 (count (:listeners @mql-state))) "IRefDestroy removed matchMedia change listener"))))
 
 (deftest tree-selection-dnd-resize-spans-and-prefs-kernel-test
   (testing "tree collection, tree-from-paths, visible-tree-rows, and hierarchical checked states"

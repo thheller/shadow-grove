@@ -182,7 +182,7 @@
 ;; Not covered here, don't reach for them: `shadow.grove.events` (deprecated, see
 ;; [transactions](/transactions/)), `event-fsm`, `local`, `eql-query`,
 ;; `db.ident`, `ui.grid`, `ui.loadable`, `cards.*`, `server`, `ui.vlist2` (deprecated,
-;; [vlist](/vlist/)). `ui.vgrid` and `ui.dnd-sortable` are reference implementations for
+;; [vlist](/vlist/)). `ui.vgrid` is a reference implementation for
 ;; custom nodes, not documented for direct use. `flex` is an empty namespace, see
 ;; [signals](/signals/) for the experiment it is reserved for.
 

@@ -12,6 +12,24 @@
   (and (instance? cljs.core/Atom x)
        (::sg/runtime @x)))
 
+;; an fx-env is the tx-env of a finished tx with :transact! added. queueing on it would go nowhere
+(defn tx-env? [x]
+  (and (map? x)
+       (some? (::sg/fx x))
+       (not (:transact! x))))
+
+(defn find-rt-ref
+  "Resolves an existing runtime ref from an `rt-ref`, a map containing `::sg/runtime-ref`
+   (component `env`, `fx-env`, `tx-env`), or a registered runtime keyword. Returns `nil`
+   without creating a runtime if not found."
+  [target]
+  (cond
+    (ref? target) target
+    (map? target) (let [r (::sg/runtime-ref target)]
+                    (when (ref? r) r))
+    (keyword? target) (get @known-runtimes-ref target)
+    :else nil))
+
 (defonce id-seq (volatile! 0))
 
 (defn next-id []

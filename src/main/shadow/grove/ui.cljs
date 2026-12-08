@@ -12,6 +12,10 @@
    DOM Binding, Presence & IDs:
    - `:ui/part [ctrl :slot props?]` and `:ui/parts [[a :slot] [b :slot]]` bind native
      elements with automatic ARIA/data attributes, `:on`/`:press` listeners, and `:bind`.
+   - `:ui/bind spec` and `:ui/binds [spec ...]` attach standalone element behaviors
+     (`p/IElementBind` controllers like `Virtualizer`/`StickToBottom`, `(fn [el] cleanup)`,
+     or `[bind-fn & args]` called as `(apply bind-fn el args)`) in Phase 2 with automatic
+     cleanup on update and unmount.
    - `(ui/when-present [ctrl :slot props?] body-or-fn)` keeps exit animations mounted.
    - ID rule: pass `:dom-id \"my-id\"` in `:ui/part` props to customize the DOM id (which
      aliases generated IDREFs); never put a raw `:id` attribute on `:ui/part` elements
@@ -602,10 +606,101 @@
                        next-entries)]
         (.set el-multi-parts node next-map)))))
 
+(defn- invoke-element-bind! [spec el env]
+  (cond
+    (satisfies? p/IElementBind spec)
+    (p/-bind-element! spec el env)
+
+    (fn? spec)
+    (spec el)
+
+    (and (vector? spec) (fn? (first spec)))
+    (apply (first spec) el (rest spec))
+
+    :else nil))
+
+(modern/defclass ElementBinding
+  (field env)
+  (field ^js el)
+  (field spec)
+  (field ^boolean mounted? true)
+  (field ^boolean phase2-done? false)
+  (field cleanup nil)
+
+  (constructor [this bind-env target-el bind-spec]
+    (set! env bind-env)
+    (set! el target-el)
+    (set! spec bind-spec)
+    (queue-part-bind! bind-env this))
+
+  Object
+  (matches? [_ next-spec]
+    (= spec next-spec))
+
+  (run-phase2! [_]
+    (when (and mounted? (not phase2-done?))
+      (set! phase2-done? true)
+      (let [c (invoke-element-bind! spec el env)]
+        (when (fn? c)
+          (if mounted?
+            (set! cleanup c)
+            (c))))))
+
+  (unmount! [_]
+    (when mounted?
+      (set! mounted? false)
+      (when-let [c cleanup]
+        (set! cleanup nil)
+        (c)))))
+
+(defonce el-single-bind (js/WeakMap.))
+(defonce el-multi-binds (js/WeakMap.))
+
+(defn handle-ui-bind-attr [env ^js node _oval nval]
+  (let [^ElementBinding prev-rec (.get el-single-bind node)]
+    (cond
+      (nil? nval)
+      (when prev-rec
+        (.delete el-single-bind node)
+        (.unmount! prev-rec))
+
+      (and prev-rec (.matches? prev-rec nval))
+      nil
+
+      :else
+      (do
+        (when prev-rec
+          (.unmount! prev-rec))
+        (.set el-single-bind node (ElementBinding. env node nval))))))
+
+(defn handle-ui-binds-attr [env ^js node _oval nval]
+  (let [prev-map (or (.get el-multi-binds node) {})
+        next-specs (if (sequential? nval)
+                     (into [] (remove nil?) nval)
+                     [])
+        next-set (set next-specs)]
+    (doseq [[spec ^ElementBinding rec] prev-map]
+      (when-not (contains? next-set spec)
+        (.unmount! rec)))
+    (if (empty? next-specs)
+      (.delete el-multi-binds node)
+      (let [next-map (reduce
+                       (fn [acc spec]
+                         (if (contains? acc spec)
+                           acc
+                           (if-let [existing (get prev-map spec)]
+                             (assoc acc spec existing)
+                             (assoc acc spec (ElementBinding. env node spec)))))
+                       {}
+                       next-specs)]
+        (.set el-multi-binds node next-map)))))
+
 (defonce register-attrs-once
   (do
     (attr/add-attr :ui/part handle-ui-part-attr)
     (attr/add-attr :ui/parts handle-ui-parts-attr)
+    (attr/add-attr :ui/bind handle-ui-bind-attr)
+    (attr/add-attr :ui/binds handle-ui-binds-attr)
     true))
 
 ;; ============================================================================

@@ -14,7 +14,7 @@
 ;;
 ;; `(common/managed-root env)` is a swappable child container: `(ap/update! root seed)`
 ;; with any renderable, also before the root is inserted. It handles `supports?`,
-;; replacing and `dom-entered!` for whatever it holds. `portal`, `dnd_sortable` and `defc`
+;; replacing and `dom-entered!` for whatever it holds. `portal` and `defc`
 ;; itself host their children this way.
 ;;
 ;; `FrameNode` forwards every lifecycle call to its root. Its `supports?` also compares

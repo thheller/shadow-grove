@@ -14,20 +14,33 @@
      `color-scheme-get`, `color-scheme-set!`, `color-scheme-subscribe`, `color-scheme-follow`.
    - Pointer kind (`PointerKind`): `(create-pointer-kind opts?)` (`:initial :view`),
      `pointer-kind-of`, `pointer-kind-get`, `pointer-kind-subscribe`, `pointer-kind-follow`.
-   - Runtime wiring: `(init! rt-ref env-key pref-or-fn)` registers a `Preference`/`ColorScheme`/`PointerKind`
-     on `rt-ref` and exposes it in root `env` via `::sg/env-init` for `(sg/env-watch env-key)`.
-   - `Preference`, `ColorScheme`, and `PointerKind` implement `IDeref` + `IWatchable` for `sg/watch`
-     and `sg/env-watch`.
+   - Runtime wiring (`rt-ref`):
+     `(init! rt-ref pref-key pref-or-fn)` registers a `Preference`, `ColorScheme`, or `PointerKind`
+     solely on `rt-ref` and registers `::fx` for `deftx` transactions.
+     `(get-pref target pref-key)` resolves the registered instance from `env`, `fx-env`, `rt-ref`,
+     or runtime keyword.
+     `(watch pref-key)` / `(watch pref-key path-or-fn)` is a reactive `defc` bind helper.
+     `(set-pref! target pref-key v & [details])` and `(cycle-pref! target pref-key & [details])`
+     queue `::fx` and return `tx-env` when given a `tx-env`, or update immediately otherwise.
+   - `Preference`, `ColorScheme`, and `PointerKind` implement `IDeref` + `IWatchable` + `IRefDestroy`.
    - Store helper: `follow-in-store!` [get-fn subscribe-fn st state-key].
 
-   Usage (standalone, `sg/env-watch`, or primitive `:bind`):
+   Usage:
+     ;; App init
      (prefs/init! app ::theme #(prefs/create-color-scheme {:storage (prefs/create-local-storage \"theme\") :global? true}))
-     ;; In a defc component:
-     (bind {:keys [resolved]} (sg/env-watch ::theme))"
+
+     ;; Inside a deftx transaction
+     (-> tx-env (prefs/set-pref! ::theme \"dark\"))
+     (-> tx-env (prefs/cycle-pref! ::theme))
+
+     ;; Inside a defc component
+     (bind {:keys [resolved]} (prefs/watch ::theme))"
   (:require
     [clojure.string :as str]
     [shadow.cljs.modern :as modern]
     [shadow.grove :as sg]
+    [shadow.grove.protocols :as gp]
+    [shadow.grove.runtime :as rt]
     [shadow.grove.ui.dom :as dom]
     [shadow.grove.ui.store :as store]))
 
@@ -267,6 +280,9 @@
 (defprotocol IPreferenceMeta
   (-pref-meta [this]))
 
+(defprotocol IPreferenceSet
+  (-pref-set! [this v details]))
+
 (modern/defclass Preference
   (field attribute)
   (field ^boolean global? false)
@@ -341,6 +357,20 @@
       (unsub)
       (set! watches (dissoc watches k)))
     this)
+
+  gp/IRefDestroy
+  (-ref-destroy! [_]
+    (doseq [[_ unsub-w] watches]
+      (when unsub-w (unsub-w)))
+    (set! watches {})
+    (.clear listeners)
+    (when unwatch
+      (unwatch)
+      (set! unwatch nil)))
+
+  IPreferenceSet
+  (-pref-set! [this v details]
+    (.set-val! this v details))
 
   Object
   (valid? [_ v]
@@ -573,6 +603,25 @@
       (set! watches (dissoc watches k)))
     this)
 
+  gp/IRefDestroy
+  (-ref-destroy! [this]
+    (doseq [[_ unsub-w] watches]
+      (when unsub-w (unsub-w)))
+    (set! watches {})
+    (.clear listeners)
+    (when unwatch-choice
+      (unwatch-choice)
+      (set! unwatch-choice nil))
+    (when-let [sh (.shared this)]
+      (when (and (.delete ^js (:listeners sh) on-system-cb)
+                 (zero? (.-size ^js (:listeners sh))))
+        (.removeEventListener ^js (:query sh) "change" (:notify sh))))
+    (gp/-ref-destroy! choice))
+
+  IPreferenceSet
+  (-pref-set! [this v details]
+    (.set-val! this v details))
+
   Object
   (shared [_]
     (shared-color-media (or view-opt (when (browser?) js/window))))
@@ -750,6 +799,18 @@
       (set! watches (dissoc watches k)))
     this)
 
+  gp/IRefDestroy
+  (-ref-destroy! [this]
+    (doseq [[_ unsub-w] watches]
+      (when unsub-w (unsub-w)))
+    (set! watches {})
+    (.clear listeners)
+    (when-let [sh (.shared this)]
+      (when (and (.delete ^js (:listeners sh) notify-cb)
+                 (zero? (.-size ^js (:listeners sh))))
+        (doseq [^js q (vals (:queries sh))]
+          (.removeEventListener q "change" (:notify sh))))))
+
   Object
   (shared [_]
     (shared-pointer-media (or view-opt (when (browser?) js/window))))
@@ -790,20 +851,84 @@
 (defn pointer-kind-subscribe [^PointerKind pk listener] (.subscribe pk listener))
 (defn pointer-kind-follow [^PointerKind pk st state-key] (.follow pk st state-key))
 
+(defn get-pref
+  "Returns the preference (`Preference`, `ColorScheme`, or `PointerKind`) registered under
+   `pref-key` on `target` (`env`, `fx-env`, `rt-ref`, or runtime keyword), or `nil` if not found."
+  [target pref-key]
+  (when-let [rt-ref (rt/find-rt-ref target)]
+    (get-in @rt-ref [::prefs pref-key])))
+
+(defn- resolve-pref! [target pref-key]
+  (or (get-pref target pref-key)
+      (throw (ex-info (str "preference " pref-key " not found; call (prefs/init! rt-ref " pref-key " ...) during app init")
+               {:target target :pref-key pref-key}))))
+
+(defn- set-instance-val! [pref v details]
+  (when-not (satisfies? IPreferenceSet pref)
+    (throw (ex-info "preference does not support setting values" {:pref pref :value v})))
+  (-pref-set! pref v details))
+
+(defn- cycle-instance-val! [pref details]
+  (when-not (and (satisfies? IPreferenceMeta pref) (satisfies? IPreferenceSet pref))
+    (throw (ex-info "preference does not support cycling values" {:pref pref})))
+  (let [{:keys [values]} (-pref-meta pref)]
+    (when (seq values)
+      (let [cur (:value @pref)
+            idx (or (first (keep-indexed (fn [i v] (when (= v cur) i)) values)) -1)
+            next-v (nth values (mod (inc idx) (count values)))]
+        (when (-pref-set! pref next-v details)
+          next-v)))))
+
+(defn- fx-handler [{::sg/keys [runtime-ref]} [action pref-key arg1 arg2]]
+  (when-let [pref (get-pref runtime-ref pref-key)]
+    (case action
+      :set (set-instance-val! pref arg1 arg2)
+      :cycle (cycle-instance-val! pref arg1))))
+
 (defn init!
   "Registers a `Preference`, `ColorScheme`, or `PointerKind` (or 0-arg factory fn) on `rt-ref`
-   and exposes it in root `env` under `env-key` via `::sg/env-init` for `(sg/env-watch env-key)`.
-   Idempotent on hot-reload: preserves an existing instance for `env-key`. Returns `rt-ref`."
-  [rt-ref env-key pref-or-fn]
-  {:pre [(keyword? env-key)]}
+   under `pref-key` and registers `::fx` so `deftx` handlers can thread `(prefs/set-pref! ...)`
+   and `(prefs/cycle-pref! ...)`.
+   Idempotent on hot-reload: preserves an existing instance for `pref-key`. Returns `rt-ref`."
+  [rt-ref pref-key pref-or-fn]
+  {:pre [(keyword? pref-key)]}
   (let [rt-ref (sg/get-runtime rt-ref)]
-    (when-not (get-in @rt-ref [::prefs env-key])
+    (when-not (get-in @rt-ref [::prefs pref-key])
       (let [pref (if (fn? pref-or-fn) (pref-or-fn) pref-or-fn)]
         (swap! rt-ref
           (fn [rt]
-            (if (get-in rt [::prefs env-key])
+            (if (get-in rt [::prefs pref-key])
               rt
-              (-> rt
-                  (assoc-in [::prefs env-key] pref)
-                  (update ::sg/env-init conj (fn [env] (assoc env env-key pref)))))))))
+              (assoc-in rt [::prefs pref-key] pref))))))
+    (sg/reg-fx rt-ref ::fx fx-handler)
     rt-ref))
+
+(defn watch
+  "Reactive bind helper for `(bind theme (prefs/watch ::theme))` or
+   `(bind resolved (prefs/watch ::theme [:resolved]))` inside a `defc`.
+   Resolves `pref-key` from `rt-ref` in component `env` (installed by `prefs/init!`)
+   and watches it via `sg/watch`."
+  ([pref-key]
+   (watch pref-key identity))
+  ([pref-key path-or-fn]
+   (when-not rt/*env*
+     (throw (ex-info "prefs/watch can only be used in component bind" {:pref-key pref-key})))
+   (sg/watch (resolve-pref! rt/*env* pref-key) path-or-fn)))
+
+(defn set-pref!
+  "Sets preference `pref-key` to `v` on the resolved runtime, or queues `::fx` and returns
+   `tx-env` when given a `tx-env`."
+  ([target pref-key v] (set-pref! target pref-key v nil))
+  ([target pref-key v details]
+   (if (rt/tx-env? target)
+     (sg/queue-fx target ::fx [:set pref-key v details])
+     (set-instance-val! (resolve-pref! target pref-key) v details))))
+
+(defn cycle-pref!
+  "Cycles preference `pref-key` to its next allowed value on the resolved runtime, or queues
+   `::fx` and returns `tx-env` when given a `tx-env`."
+  ([target pref-key] (cycle-pref! target pref-key nil))
+  ([target pref-key details]
+   (if (rt/tx-env? target)
+     (sg/queue-fx target ::fx [:cycle pref-key details])
+     (cycle-instance-val! (resolve-pref! target pref-key) details))))

@@ -13,19 +13,18 @@
      (stick-connect s el) -> disconnect-fn
      (stick-scroll-to-bottom! s & [{:keys [behavior]}])
      (stick-release! s) (stick-prepend! s) (stick-destroy! s)
-   - `StickToBottom` implements `IDeref`, `IWatchable` (`sg/watch`), and `IRefDestroy`
-     (disconnects active scroller listeners/observers on unmount).
+   - `StickToBottom` implements `IDeref`, `IWatchable` (`sg/watch`), `IRefDestroy`
+     (disconnects active scroller listeners/observers on unmount), and `p/IElementBind`
+     for `:ui/bind stb` directly in `(<< [:div {:ui/bind stb} ...])`.
 
-   Usage in `store/define-primitive` (or standalone):
-     :api (fn [ctx]
-               (stick/create-stick-to-bottom
-                 {:on-change #(store/store-set! (:store ctx) %)}))
-     :slots {:viewport {:bind (fn [el {:keys [api]}] (stick/stick-connect api el))}
-             :jump-btn {:press (fn [{:keys [api]} _]
-                                 (stick/stick-scroll-to-bottom! api {:behavior :smooth}))}}"
+   Usage in a `defc` (via `:ui/bind`) or `store/define-primitive`:
+     (ref stb (stick/create-stick-to-bottom))
+     (bind {:keys [following? unseen?]} (sg/watch stb))
+     ;; [:div {:ui/bind stb} ...]"
   (:require
     [shadow.cljs.modern :as modern]
-    [shadow.grove.protocols :as gp]))
+    [shadow.grove.protocols :as gp]
+    [shadow.grove.ui.protocols :as p]))
 
 (defn- editing-target? [^js target]
   (boolean
@@ -108,6 +107,10 @@
   gp/IRefDestroy
   (-ref-destroy! [this]
     (.destroy! this))
+
+  p/IElementBind
+  (-bind-element! [this el _env]
+    (.connect this el))
 
   Object
   (distance [_ ^js el]

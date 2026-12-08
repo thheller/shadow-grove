@@ -3,8 +3,9 @@
    Pure CLJS — runs in both Node and browser environments.
 
    Public API:
-     (create-undo-stack initial & [opts]) -> UndoStack (implements `p/IUndoStack`)
+     (create-undo-stack initial & [opts]) -> UndoStack (`p/IUndoStack`, `IDeref`, `IWatchable`, `IRefDestroy`)
        opts: map `{:limit 100 :group-delay 500}` or zero-arg fn returning that map
+       deref / `sg/watch` snapshot: `{:current val :can-undo? bool :can-redo? bool :index int :count int}`
      Protocol methods (`shadow.grove.ui.protocols`):
        (p/-undo-record! s state {:keys [group time]}) (p/-undo-seal! s)
        (p/-undo! s) (p/-redo! s) (p/-can-undo? s) (p/-can-redo? s)
@@ -13,14 +14,13 @@
        (record! s state & [opts]) (seal! s) (undo! s) (redo! s)
        (can-undo? s) (can-redo? s) (map-entries! s f) (reset! s state)
 
-   Usage (standalone or inside `store/define-primitive`):
-     :api (fn [ctx] (undo/create-undo-stack (:value (store/store-get (:store ctx)))))
-     :slots {:undo-btn {:press (fn [{:keys [api store]} _]
-                                 (when-let [prev (p/-undo! api)]
-                                   (store/store-set! store {:value prev})))}}"
+   Usage (in `defc` with `sg/watch` or inside `store/define-primitive`):
+     (ref stack (undo/create-undo-stack init-val))
+     (bind {:keys [can-undo? can-redo?]} (sg/watch stack))"
   (:refer-clojure :exclude [reset!])
   (:require
     [shadow.cljs.modern :as modern]
+    [shadow.grove.protocols :as gp]
     [shadow.grove.ui.protocols :as p]))
 
 (modern/defclass UndoStack
@@ -28,51 +28,96 @@
   (field ^number index 0)
   (field open-group nil)
   (field opts-source)
+  (field watches {})
 
   (constructor [_ initial opts]
     (set! entries [initial])
     (set! index 0)
     (set! open-group nil)
-    (set! opts-source opts))
+    (set! opts-source opts)
+    (set! watches {}))
+
+  cljs.core/IDeref
+  (-deref [this]
+    (.snapshot this))
+
+  cljs.core/IWatchable
+  (-notify-watches [this oldval newval]
+    (doseq [[k f] watches]
+      (f k this oldval newval))
+    this)
+  (-add-watch [this k f]
+    (set! watches (assoc watches k f))
+    this)
+  (-remove-watch [this k]
+    (set! watches (dissoc watches k))
+    this)
+
+  gp/IRefDestroy
+  (-ref-destroy! [_]
+    (set! watches {}))
 
   Object
   (settings [_]
     (or (if (fn? opts-source) (opts-source) opts-source) {}))
 
+  (snapshot [_]
+    {:current (nth entries index)
+     :can-undo? (pos? index)
+     :can-redo? (< index (dec (count entries)))
+     :index index
+     :count (count entries)})
+
+  (with-notify [this f]
+    (if (seq watches)
+      (let [prev (.snapshot this)
+            res (f)
+            nxt (.snapshot this)]
+        (when (not= prev nxt)
+          (-notify-watches this prev nxt))
+        res)
+      (f)))
+
   p/IUndoStack
   (-undo-record! [this state {:keys [group time]}]
-    (let [{:keys [limit group-delay]
-           :or {limit 100 group-delay 500}} (.settings this)
-          now (if (number? time) time (js/Date.now))
-          trimmed (subvec entries 0 (inc index))
-          joins? (and (some? group)
-                      (some? open-group)
-                      (= (:group open-group) group)
-                      (< (- now (:time open-group)) group-delay))]
-      (if joins?
-        (set! entries (assoc trimmed index state))
-        (let [pushed (conj trimmed state)
-              capped (if (> (count pushed) (inc limit))
-                       (subvec pushed (- (count pushed) (inc limit)))
-                       pushed)]
-          (set! entries capped)
-          (set! index (dec (count capped)))))
-      (set! open-group (when (some? group) {:group group :time now}))))
+    (.with-notify this
+      (fn []
+        (let [{:keys [limit group-delay]
+               :or {limit 100 group-delay 500}} (.settings this)
+              now (if (number? time) time (js/Date.now))
+              trimmed (subvec entries 0 (inc index))
+              joins? (and (some? group)
+                          (some? open-group)
+                          (= (:group open-group) group)
+                          (< (- now (:time open-group)) group-delay))]
+          (if joins?
+            (set! entries (assoc trimmed index state))
+            (let [pushed (conj trimmed state)
+                  capped (if (> (count pushed) (inc limit))
+                           (subvec pushed (- (count pushed) (inc limit)))
+                           pushed)]
+              (set! entries capped)
+              (set! index (dec (count capped)))))
+          (set! open-group (when (some? group) {:group group :time now}))))))
 
   (-undo-seal! [_]
     (set! open-group nil))
 
-  (-undo! [_]
-    (set! open-group nil)
-    (when (pos? index)
-      (set! index (dec index))
-      (nth entries index)))
+  (-undo! [this]
+    (.with-notify this
+      (fn []
+        (set! open-group nil)
+        (when (pos? index)
+          (set! index (dec index))
+          (nth entries index)))))
 
-  (-redo! [_]
-    (set! open-group nil)
-    (when (< index (dec (count entries)))
-      (set! index (inc index))
-      (nth entries index)))
+  (-redo! [this]
+    (.with-notify this
+      (fn []
+        (set! open-group nil)
+        (when (< index (dec (count entries)))
+          (set! index (inc index))
+          (nth entries index)))))
 
   (-can-undo? [_]
     (pos? index))
@@ -80,13 +125,17 @@
   (-can-redo? [_]
     (< index (dec (count entries))))
 
-  (-undo-map! [_ f]
-    (set! entries (mapv f entries)))
+  (-undo-map! [this f]
+    (.with-notify this
+      (fn []
+        (set! entries (mapv f entries)))))
 
-  (-undo-reset! [_ state]
-    (set! entries [state])
-    (set! index 0)
-    (set! open-group nil)))
+  (-undo-reset! [this state]
+    (.with-notify this
+      (fn []
+        (set! entries [state])
+        (set! index 0)
+        (set! open-group nil)))))
 
 (defn create-undo-stack
   "Creates an `UndoStack` implementing `p/IUndoStack`.

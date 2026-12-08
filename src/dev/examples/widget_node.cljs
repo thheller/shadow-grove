@@ -257,7 +257,6 @@
 ;; | `grove/ui/vlist2.cljs` | owned DOM, `IProvideSlot`, keyboard, events |
 ;; | `grove/ui/vlist3.cljs` | a `ref` handle that is renderable: `IConstruct` on the handle |
 ;; | `grove/ui/vgrid.cljs` | the 2D variant of vlist2 |
-;; | `grove/ui/dnd_sortable.cljs` | env context and custom attributes |
 
 ;; # page
 

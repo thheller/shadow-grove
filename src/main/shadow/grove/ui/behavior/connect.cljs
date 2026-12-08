@@ -83,7 +83,7 @@
   (to-point [_ x y] (if (fn? point-fn) (point-fn x y) {:x x :y y}))
   (label-of [_ k] (or (when (fn? label-fn) (label-fn k)) (if (keyword? k) (name k) (str k))))
   (say! [this msg]
-    (dom/announce! ((or message-fn connect-message) msg #(.label-of this %)) {:priority :assertive}))
+    (dom/announce! (:env ctx) ((or message-fn connect-message) msg #(.label-of this %)) {:priority :assertive}))
   (can? [_ from to]
     (and (not= from to)
          (if (fn? can-connect-fn) (boolean (can-connect-fn from to)) true)))

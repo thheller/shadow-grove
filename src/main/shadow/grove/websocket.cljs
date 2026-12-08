@@ -20,13 +20,8 @@
    the app and its server. a server answers a call by sending the :call-id back in its reply."
   (:require
     [clojure.string :as str]
-    [shadow.grove :as sg]))
-
-;; an fx-env is the tx-env of a finished tx with :transact! added. queueing on it would go nowhere
-(defn- tx-env? [env-or-ref]
-  (and (map? env-or-ref)
-       (some? (::sg/fx env-or-ref))
-       (not (:transact! env-or-ref))))
+    [shadow.grove :as sg]
+    [shadow.grove.runtime :as rt]))
 
 (defn- get-rt-ref [env-or-ref]
   (sg/get-runtime
@@ -92,7 +87,7 @@
    sent once the socket is open if it is still connecting.
    lost with a warning if there is no connection."
   [env-or-ref ws-id msg]
-  (if (tx-env? env-or-ref)
+  (if (rt/tx-env? env-or-ref)
     (sg/queue-fx env-or-ref ::fx [:cast ws-id msg])
     (when-not (send! (get-rt-ref env-or-ref) ws-id msg)
       (js/console.warn "websocket not connected, message lost" ws-id msg))))
@@ -109,7 +104,7 @@
   {:pre [(map? msg)
          (map? on-result)
          (keyword? (:e on-result))]}
-  (if (tx-env? env-or-ref)
+  (if (rt/tx-env? env-or-ref)
     (sg/queue-fx env-or-ref ::fx [:call ws-id msg on-result])
     (let [rt-ref (get-rt-ref env-or-ref)
           call-id (-> (swap-conn! rt-ref ws-id update :call-id-seq inc)
@@ -157,7 +152,7 @@
    use :on-close to tell when the previous socket is gone. takes a tx-env or rt-ref, see the
    ns docstring."
   [env-or-ref ws-id]
-  (if (tx-env? env-or-ref)
+  (if (rt/tx-env? env-or-ref)
     (sg/queue-fx env-or-ref ::fx [:connect ws-id])
     (let [rt-ref (get-rt-ref env-or-ref)
           {:keys [url socket]} (get-conn rt-ref ws-id)]
@@ -181,7 +176,7 @@
   "closes the socket, :on-close runs like for any other close. takes a tx-env or rt-ref, see
    the ns docstring."
   [env-or-ref ws-id]
-  (if (tx-env? env-or-ref)
+  (if (rt/tx-env? env-or-ref)
     (sg/queue-fx env-or-ref ::fx [:close ws-id])
     (let [{:keys [^js socket]} (get-conn (get-rt-ref env-or-ref) ws-id)]
       (when socket

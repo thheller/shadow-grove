@@ -132,6 +132,7 @@
 ;; ============================================================================
 
 (modern/defclass TreeReorderBehavior
+  (field env)
   (field store)
   (field value-key)
   (field draft-key)
@@ -152,6 +153,7 @@
     (let [st (:store ctx)
           vk (or (:key opts) :rows)
           dk (or (:draft opts) :tree-reorder-draft)]
+      (set! env (:env ctx))
       (set! store st)
       (set! value-key vk)
       (set! draft-key dk)
@@ -227,7 +229,7 @@
                    :level (inc depth)
                    :position (inc position)
                    :total total}]
-          (dom/announce! ((or message-fn tree-reorder-message) msg) {:priority :assertive})))))
+          (dom/announce! env ((or message-fn tree-reorder-message) msg) {:priority :assertive})))))
 
   (commit-rows! [_ rows k details]
     (let [idx (row-index rows k)

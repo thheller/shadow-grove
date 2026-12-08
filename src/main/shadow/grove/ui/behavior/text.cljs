@@ -22,6 +22,8 @@
   (:require
     [clojure.string :as str]
     [shadow.cljs.modern :as modern]
+    [shadow.grove :as sg]
+    [shadow.grove.runtime :as rt]
     [shadow.grove.ui.dom :as dom]))
 
 ;; ============================================================================
@@ -141,32 +143,52 @@
   (atom {:folder nil :version 0 :watching? false}))
 
 (defn set-match-locale!
-  "Sets the locale used by `fold-text`, `match-ranges`, and `fuzzy-score` (pass nil for user locale)."
-  [locale]
-  (swap! folder-state
-    (fn [st]
-      (-> st
-          (update :version inc)
-          (assoc :folder (create-folder (or locale (user-locale))))))))
+  "Sets the locale used by `fold-text`, `match-ranges`, and `fuzzy-score` (pass nil for user locale).
+   With 2 args `(set-match-locale! target locale)`, scopes the locale override to `target`'s `rt-ref`."
+  ([locale]
+   (swap! folder-state
+     (fn [st]
+       (-> st
+           (update :version inc)
+           (assoc :folder (create-folder (or locale (user-locale))))))))
+  ([target locale]
+   (let [rt-ref (or (rt/find-rt-ref target) (sg/get-runtime target))]
+     (if (some? locale)
+       (swap! rt-ref assoc ::match-folder (create-folder locale))
+       (swap! rt-ref dissoc ::match-folder))
+     rt-ref)))
 
-(defn- active-folder []
-  (or (:folder @folder-state)
-      (do
-        (when (and (not (:watching? @folder-state))
-                   (exists? js/window)
-                   (fn? (.-addEventListener js/window)))
-          (swap! folder-state assoc :watching? true)
-          (.addEventListener js/window "languagechange"
-            (fn []
-              (swap! folder-state #(-> % (update :version inc) (assoc :folder nil))))))
-        (let [f (create-folder (user-locale))]
-          (swap! folder-state #(-> % (update :version inc) (assoc :folder f)))
-          f))))
+(defn- active-folder
+  ([]
+   (or (:folder @folder-state)
+       (do
+         (when (and (not (:watching? @folder-state))
+                    (exists? js/window)
+                    (fn? (.-addEventListener js/window)))
+           (swap! folder-state assoc :watching? true)
+           (.addEventListener js/window "languagechange"
+             (fn []
+               (swap! folder-state #(-> % (update :version inc) (assoc :folder nil))))))
+         (let [f (create-folder (user-locale))]
+           (swap! folder-state #(-> % (update :version inc) (assoc :folder f)))
+           f))))
+  ([target-or-locale]
+   (cond
+     (nil? target-or-locale) (active-folder)
+     (string? target-or-locale) (create-folder target-or-locale)
+     (and (map? target-or-locale) (fn? (:fold target-or-locale))) target-or-locale
+     :else (or (when-let [rt-ref (rt/find-rt-ref target-or-locale)]
+                 (::match-folder @rt-ref))
+               (active-folder)))))
 
 (defn fold-text
-  "Locale- and diacritic-aware length-preserving case folding for search & highlighting."
-  [text]
-  ((:fold (active-folder)) (str (or text ""))))
+  "Locale- and diacritic-aware length-preserving case folding for search & highlighting.
+   Optional `target-or-locale` may be a runtime target (`env`, `rt-ref`, keyword), locale string,
+   or folder map from `create-folder`."
+  ([text]
+   ((:fold (active-folder)) (str (or text ""))))
+  ([text target-or-locale]
+   ((:fold (active-folder target-or-locale)) (str (or text "")))))
 
 (defn- word-start-index [^string haystack ^string needle first-idx]
   (loop [idx first-idx]
@@ -200,12 +222,14 @@
 (defn match-ranges
   "Finds character ranges `[{:start i :end j} ...]` where `query` matches `text`.
    `mode`: `:contains` (default), `:starts-with`, or `:fuzzy`."
-  ([text query] (match-ranges text query :contains))
-  ([text query mode]
-   (let [needle (fold-text (str/trim (str (or query ""))))]
+  ([text query] (match-ranges text query :contains nil))
+  ([text query mode] (match-ranges text query mode nil))
+  ([text query mode target-or-locale]
+   (let [folder (active-folder target-or-locale)
+         needle ((:fold folder) (str/trim (str (or query ""))))]
      (if (empty? needle)
        []
-       (let [haystack (fold-text text)
+       (let [haystack ((:fold folder) (str (or text "")))
              idx (.indexOf haystack needle)]
          (cond
            (or (= mode :starts-with) (= mode "startsWith"))
@@ -290,24 +314,28 @@
   "Scores how well `text` matches `query` in `[0.0 .. 1.0]`.
    1.0 = exact (or empty query), 0.9+ = prefix, 0.75+ = word-start substring, 0.6+ = substring,
    0.1..0.5 = ordered subsequence, 0.0 = no match."
-  [text query]
-  (let [needle (fold-text (str/trim (str (or query ""))))]
-    (if (empty? needle)
-      1.0
-      (score-folded (fold-text (str/trim (str (or text "")))) needle))))
+  ([text query] (fuzzy-score text query nil))
+  ([text query target-or-locale]
+   (let [folder (active-folder target-or-locale)
+         needle ((:fold folder) (str/trim (str (or query ""))))]
+     (if (empty? needle)
+       1.0
+       (score-folded ((:fold folder) (str/trim (str (or text "")))) needle)))))
 
 (defn fuzzy-filter
   "Scores `{:label :keywords}` item against `query` in `[0.0 .. 1.0]` (keywords weighted 0.95)."
-  [{:keys [label keywords]} query]
-  (let [needle (fold-text (str/trim (str (or query ""))))]
-    (if (empty? needle)
-      1.0
-      (let [base (score-folded (fold-text (str/trim (str (or label "")))) needle)]
-        (reduce
-          (fn [best kw]
-            (max best (* 0.95 (score-folded (fold-text (str/trim (str (or kw "")))) needle))))
-          base
-          keywords)))))
+  ([item query] (fuzzy-filter item query nil))
+  ([{:keys [label keywords]} query target-or-locale]
+   (let [folder (active-folder target-or-locale)
+         needle ((:fold folder) (str/trim (str (or query ""))))]
+     (if (empty? needle)
+       1.0
+       (let [base (score-folded ((:fold folder) (str/trim (str (or label "")))) needle)]
+         (reduce
+           (fn [best kw]
+             (max best (* 0.95 (score-folded ((:fold folder) (str/trim (str (or kw "")))) needle))))
+           base
+           keywords))))))
 
 ;; ============================================================================
 ;; 3. Caret Measurement & Input History

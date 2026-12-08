@@ -167,37 +167,37 @@
            (is (identical? rec-b (dom/active-element)) "focus recovered to fallback element"))]))))
 
 (deftest shortcuts-and-input-history-browser-test
-  (let [reg (shortcuts/create-shortcuts)
+  (let [rt-ref (sg/get-runtime ::shortcuts-history-browser-rt)
+        _ (shortcuts/init! rt-ref {:platform :other})
         fired (atom [])
         inp (js/document.createElement "input")
         modal (js/document.createElement "div")
         _ (do (set! (.-type inp) "text")
               (js/document.body.appendChild inp)
               (js/document.body.appendChild modal))
-        un1 (shortcuts/register-shortcut! reg "mod+k" (fn [_] (swap! fired conj :cmd-k)) {:description "Search"})
-        un2 (shortcuts/register-shortcut! reg "j" (fn [_] (swap! fired conj :j)) {:scope :nav})
+        un1 (shortcuts/register-shortcut! rt-ref "mod+k" (fn [_] (swap! fired conj :cmd-k)) {:description "Search"})
+        un2 (shortcuts/register-shortcut! rt-ref "j" (fn [_] (swap! fired conj :j)) {:scope :nav})
         ;; Input history
         hist-entries (atom ["first" "second"])
         hist (text/create-input-history
                {:entries #(deref hist-entries)
                 :read #(.-value inp)
                 :write (fn [v _] (set! (.-value inp) (or v "")))})]
-    (shortcuts/set-platform! :other)
     (try
       ;; mod+k works even inside input
       (.focus inp)
       (.dispatchEvent inp (js/KeyboardEvent. "keydown" #js {:key "k" :code "KeyK" :ctrlKey true :bubbles true :cancelable true}))
       (is (= [:cmd-k] @fired))
       ;; scoped 'j' inactive until enabled, and ignored while typing in input
-      (shortcuts/set-scope! reg :nav true)
+      (shortcuts/set-scope! rt-ref :nav true)
       (.dispatchEvent inp (js/KeyboardEvent. "keydown" #js {:key "j" :code "KeyJ" :bubbles true :cancelable true}))
       (is (= [:cmd-k] @fired) "plain shortcut ignored while typing in text input")
       (.blur inp)
       (.dispatchEvent js/document.body (js/KeyboardEvent. "keydown" #js {:key "j" :code "KeyJ" :bubbles true :cancelable true}))
       (is (= [:cmd-k :j] @fired))
-      (is (= 2 (count (shortcuts/list-shortcuts reg))))
-      ;; Modal layer blocks document-level shortcuts
-      (let [unmodal (layers/bind-layer! modal {:modal? true :on-dismiss (fn [_ _])})]
+      (is (= 2 (count (shortcuts/list-shortcuts rt-ref))))
+      ;; Modal layer on the same runtime blocks document-level shortcuts
+      (let [unmodal (layers/bind-layer! modal {:target rt-ref :modal? true :on-dismiss (fn [_ _])})]
         (try
           (.dispatchEvent js/document.body (js/KeyboardEvent. "keydown" #js {:key "j" :code "KeyJ" :bubbles true :cancelable true}))
           (is (= [:cmd-k :j] @fired) "modal layer blocks underlying shortcuts")
@@ -223,8 +223,7 @@
         (is (= "draft" (.-value inp))))
       (finally
         (un1) (un2)
-        (shortcuts/destroy-shortcuts! reg)
-        (shortcuts/set-platform! nil)
+        (shortcuts/destroy-shortcuts! rt-ref)
         (.remove inp)
         (.remove modal)))))
 
@@ -232,15 +231,24 @@
   [tx-env _ _]
   (update-in tx-env [:ui :tx-count] (fnil inc 0)))
 
-(defc ui-shortcut-child [ev-log]
+(deftx toggle-nav-scope-tx! [active?]
+  [tx-env _ _]
+  (shortcuts/set-scope! tx-env :nav active?))
+
+(defc ui-shortcut-child [ev-log editing-ref]
+  (bind editing? (sg/watch editing-ref))
+  (hook (shortcuts/scope! :editor editing?))
   (ref _ (shortcuts/use
            [["mod+p" ::child-ev! {:description "Child Event"}]
-            ["mod+y" (record-shortcut-tx!) {:description "Tx Shortcut"}]]))
+            ["mod+y" (record-shortcut-tx!) {:description "Tx Shortcut"}]
+            ["e" ::editor-ev! {:scope :editor :description "Editor Action"}]]))
   (event ::child-ev! [_ _ _]
     (swap! ev-log inc))
+  (event ::editor-ev! [_ _ _]
+    (swap! ev-log + 10))
   (render (<< [:span {:data-test "sc-child"} "Child"])))
 
-(defc ui-shortcut-host [show-child? ev-log]
+(defc ui-shortcut-host [show-child? editing-ref ev-log]
   (bind active? (sg/watch show-child?))
   (bind entries (shortcuts/entries))
   (bind tx-count (sg/kv-lookup :ui :tx-count))
@@ -249,40 +257,53 @@
          [:span {:data-test "sc-count"} (str (count entries))]
          [:span {:data-test "sc-tx"} (str tx-count)]
          (when active?
-           (ui-shortcut-child ev-log))])))
+           (ui-shortcut-child ev-log editing-ref))])))
 
 (deftest shortcuts-env-init-use-and-reactive-entries-test
   (let [show-child? (atom true)
+        editing-ref (atom false)
         ev-log (atom 0)
         {:keys [rt-ref q unmount!]}
         (mount-test! {:ui {:tx-count 0}}
-          #(shortcuts/init! %)
-          (ui-shortcut-host show-child? ev-log))]
-    (shortcuts/set-platform! :other)
+          #(shortcuts/init! % {:platform :other})
+          (ui-shortcut-host show-child? editing-ref ev-log))]
     (t/async done
       (run-steps! done
         (fn []
-          (shortcuts/set-platform! nil)
           (shortcuts/destroy-shortcuts! rt-ref)
           (unmount!))
         [(fn []
            (is (= "2" (.-textContent (q "[data-test='sc-count']")))
-               "(shortcuts/entries) reflects registered shortcuts from rt-ref via sg/watch")
+               "(shortcuts/entries) reflects active shortcuts (excluding inactive :editor scope)")
            ;; Dispatch mod+p -> fires component (event ::child-ev! ...)
            (.dispatchEvent js/document.body
              (js/KeyboardEvent. "keydown" #js {:key "p" :code "KeyP" :ctrlKey true :bubbles true :cancelable true}))
            ;; Dispatch mod+y -> fires deftx record-shortcut-tx!
            (.dispatchEvent js/document.body
              (js/KeyboardEvent. "keydown" #js {:key "y" :code "KeyY" :ctrlKey true :bubbles true :cancelable true}))
+           ;; Scoped 'e' does not fire while editing? is false
+           (.dispatchEvent js/document.body
+             (js/KeyboardEvent. "keydown" #js {:key "e" :code "KeyE" :bubbles true :cancelable true}))
+           ;; Activate :nav via deftx fx and :editor via (hook (shortcuts/scope! ...))
+           (sg/run-tx! rt-ref (toggle-nav-scope-tx! true))
+           (reset! editing-ref true)
            (wait-ms 30))
          (fn []
-           (is (= 1 @ev-log) "component shortcut event handler fired")
+           (is (= 1 @ev-log) "component shortcut event handler fired, inactive :editor ignored")
            (is (= "1" (.-textContent (q "[data-test='sc-tx']"))) "deftx shortcut handler ran")
-           ;; Unmounting child cleans up both shortcuts & updates (shortcuts/entries)
+           (is (true? (shortcuts/scope-active? rt-ref :nav)) "deftx set-scope! fx activated :nav")
+           (is (true? (shortcuts/scope-active? rt-ref :editor)) "shortcuts/scope! hook activated :editor")
+           (is (= "3" (.-textContent (q "[data-test='sc-count']"))) "active :editor shortcut appears in (shortcuts/entries)")
+           (.dispatchEvent js/document.body
+             (js/KeyboardEvent. "keydown" #js {:key "e" :code "KeyE" :bubbles true :cancelable true}))
+           (is (= 11 @ev-log) "active :editor shortcut fired")
+           ;; Unmounting child cleans up shortcuts & releases :editor scope
            (reset! show-child? false))
          (fn []
+           (is (false? (shortcuts/scope-active? rt-ref :editor))
+               "unmounting child released :editor scope acquired by shortcuts/scope!")
            (is (= "0" (.-textContent (q "[data-test='sc-count']")))
                "unmounting child cleaned up shortcuts and updated (shortcuts/entries) from rt-ref via sg/watch")
            (.dispatchEvent js/document.body
              (js/KeyboardEvent. "keydown" #js {:key "p" :code "KeyP" :ctrlKey true :bubbles true :cancelable true}))
-           (is (= 1 @ev-log) "destroyed component shortcut no longer fires"))]))))
+           (is (= 11 @ev-log) "destroyed component shortcut no longer fires"))]))))

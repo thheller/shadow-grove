@@ -9,12 +9,14 @@
    - Ordering & focus: `is-after?`, `in-document-order`, `elements-in-order`,
      `track-input!`, `source-of`, `focus-from-keyboard?`, `move-focus!`, `restore-focus!`.
    - Attribute patching: `apply-attrs!`, `release-attrs!`, `sync-author-owned-attrs!`.
-   - Live announcements: `set-announcer!`, `prepare-announcements!`, `announce!`.
+   - Live announcements: `init-announcer!`, `set-announcer!`, `prepare-announcements!`, `announce!`.
    - Button & form helpers: `button-element`, `button-element-attrs`, `button-keydown!`,
      `button-keyup!`, `opens-elsewhere?`, `fieldset-disabled?`, `watch-form-disabled!`."
   {:shadow.css/include ["shadow/grove/ui/base.css"]}
   (:require
     [clojure.string :as str]
+    [shadow.grove :as sg]
+    [shadow.grove.runtime :as rt]
     [shadow.grove.ui.store :as store]))
 
 ;; ============================================================================
@@ -687,14 +689,15 @@
 ;; ============================================================================
 
 (defonce announcer-regions (js/WeakMap.))
-(defonce custom-announcer (volatile! nil))
-(defonce announcer-timers (volatile! {}))
+(defonce ^:private default-announcer (atom {:fn nil :timers {}}))
 
-(defn set-announcer!
-  "Overrides the live-region announcer with `(fn [text priority])` (useful in tests).
-   Pass `nil` to restore the default DOM live-region announcer."
-  [f]
-  (vreset! custom-announcer f))
+(defn- announcer-state-of [target]
+  (if-let [rt-ref (rt/find-rt-ref target)]
+    (or (::announcer @rt-ref)
+        (let [st (atom {:fn nil :timers {}})]
+          (swap! rt-ref (fn [rt] (if (::announcer rt) rt (assoc rt ::announcer st))))
+          (::announcer @rt-ref)))
+    default-announcer))
 
 (defn ensure-live-region! [^js doc priority]
   (let [prio-str (if (= priority :assertive) "assertive" "polite")
@@ -716,33 +719,91 @@
         (aset found prio-str region)
         region))))
 
+(defn- resolve-announcer-fn [state-atom]
+  (or (:fn @state-atom)
+      (when-not (identical? state-atom default-announcer)
+        (:fn @default-announcer))))
+
+(defn- announce-impl! [target text {:keys [priority doc] :or {priority :polite}}]
+  (when (and (string? text) (seq text))
+    (let [state-atom (announcer-state-of target)]
+      (if-let [f (resolve-announcer-fn state-atom)]
+        (f text priority)
+        (let [^js d (or doc (when (exists? js/document) js/document))]
+          (when (and d (.-body d))
+            (let [^js region (ensure-live-region! d priority)
+                  prio-kw (if (= priority :assertive) :assertive :polite)]
+              (set! (.-textContent region) "")
+              (when-let [t (get-in @state-atom [:timers prio-kw])]
+                (js/clearTimeout t))
+              (swap! state-atom assoc-in [:timers prio-kw]
+                (js/setTimeout
+                  (fn []
+                    (swap! state-atom update :timers dissoc prio-kw)
+                    (set! (.-textContent region) text))
+                  100)))))))))
+
+(defn- announce-fx-handler [{::sg/keys [runtime-ref]} [text opts]]
+  (announce-impl! runtime-ref text opts))
+
+(defn init-announcer!
+  "Initializes per-runtime ARIA live announcement state on `rt-ref` and registers `::announce` fx
+   so `deftx` handlers can thread `(dom/announce! \"Saved\")`.
+   Options:
+     :announcer - optional `(fn [text priority])` override (useful in tests).
+   Safe to call repeatedly across hot-reloads; returns `rt-ref`."
+  ([rt-ref] (init-announcer! rt-ref {}))
+  ([rt-ref opts]
+   (let [rt-ref (sg/get-runtime rt-ref)
+         st (announcer-state-of rt-ref)]
+     (when (contains? opts :announcer)
+       (swap! st assoc :fn (:announcer opts)))
+     (sg/reg-fx rt-ref ::announce announce-fx-handler)
+     rt-ref)))
+
+(defn set-announcer!
+  "Overrides the live-region announcer with `(fn [text priority])` (useful in tests).
+   With 2 args `(set-announcer! target f)`, scopes the override to `target`'s `rt-ref`
+   (also registering `::announce` fx). With 1 arg, sets the fallback announcer for
+   callers without a per-runtime override. Pass `nil` to restore the default DOM live region."
+  ([f]
+   (swap! default-announcer assoc :fn f)
+   nil)
+  ([target f]
+   (let [rt-ref (or (rt/find-rt-ref target) (sg/get-runtime target))
+         st (announcer-state-of rt-ref)]
+     (swap! st assoc :fn f)
+     (sg/reg-fx rt-ref ::announce announce-fx-handler)
+     rt-ref)))
+
 (defn prepare-announcements!
   "Eagerly creates polite and assertive screen-reader live regions in `doc`."
-  ([^js doc]
-   (when (and (nil? @custom-announcer) doc (.-body doc))
+  ([^js doc] (prepare-announcements! doc nil))
+  ([^js doc target]
+   (when (and (nil? (resolve-announcer-fn (announcer-state-of target))) doc (.-body doc))
      (ensure-live-region! doc :polite)
      (ensure-live-region! doc :assertive))))
 
 (defn announce!
-  "Announces `text` to assistive technology via a shared polite or assertive live region."
-  ([text] (announce! text {}))
-  ([text {:keys [priority doc] :or {priority :polite}}]
-   (when (and (string? text) (seq text))
-     (if-let [f @custom-announcer]
-       (f text priority)
-       (let [^js d (or doc (when (exists? js/document) js/document))]
-         (when (and d (.-body d))
-           (let [^js region (ensure-live-region! d priority)
-                 prio-kw (if (= priority :assertive) :assertive :polite)]
-             (set! (.-textContent region) "")
-             (when-let [t (get @announcer-timers prio-kw)]
-               (js/clearTimeout t))
-             (vswap! announcer-timers assoc prio-kw
-               (js/setTimeout
-                 (fn []
-                   (vswap! announcer-timers dissoc prio-kw)
-                   (set! (.-textContent region) text))
-                 100)))))))))
+  "Announces `text` to assistive technology via a polite or assertive live region.
+   Forms:
+     (announce! text)
+     (announce! text opts)               ; opts: {:priority :polite|:assertive :doc ...}
+     (announce! target text)             ; target: tx-env (queues ::announce fx & returns tx-env),
+                                         ;         component env, fx-env, rt-ref, or runtime keyword
+     (announce! target text opts)"
+  ([text]
+   (announce-impl! nil text nil))
+  ([a b]
+   (if (or (string? a) (map? b))
+     (announce-impl! nil a b)
+     (announce! a b nil)))
+  ([target text opts]
+   (if (rt/tx-env? target)
+     (if (and (string? text) (seq text))
+       (sg/queue-fx target ::announce [text opts])
+       target)
+     (announce-impl! target text opts))))
 
 ;; ============================================================================
 ;; 6. Button Element & Fieldset-Disabled Helpers

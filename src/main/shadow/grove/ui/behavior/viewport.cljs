@@ -72,6 +72,7 @@
   (field vp-key)
   (field surface-fn)
   (field set-fn)
+  (field env)
   (field min-zoom-fn)
   (field max-zoom-fn)
   (field clamp-fn)
@@ -92,6 +93,7 @@
 
   (constructor [this ctx opts]
     (let [on-destroy (:on-destroy ctx)]
+      (set! env (:env ctx))
       (set! store (:store ctx))
       (set! vp-key (or (:key opts) :viewport))
       (set! surface-fn (:surface opts))
@@ -343,7 +345,7 @@
                       msg (if (fn? message-fn)
                             (message-fn z)
                             (str "Zoom " (js/Math.round (* z 100.0)) "%"))]
-                  (dom/announce! msg)))
+                  (dom/announce! env msg)))
               true))))))
 
   (bind-pan! [this ^js el]

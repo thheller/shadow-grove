@@ -117,6 +117,7 @@
   (field min-fn)
   (field max-fn)
   (field step-fn)
+  (field env)
   (field min-size-fn)
   (field max-size-fn)
   (field size-fn)
@@ -137,6 +138,7 @@
     (let [st (:store ctx)
           vk (or (:key opts) :spans)
           dk (or (:draft opts) :spans-draft)]
+      (set! env (:env ctx))
       (set! store st)
       (set! value-key vk)
       (set! draft-key dk)
@@ -215,7 +217,7 @@
            ", " (:start sp) " to " (:end sp))))
 
   (say! [this type sp]
-    (dom/announce! ((or message-fn spans-message) {:type type :span sp :label (.label-of this sp)})))
+    (dom/announce! env ((or message-fn spans-message) {:type type :span sp :label (.label-of this sp)})))
 
   (track-order [_]
     (if (fn? tracks-fn)

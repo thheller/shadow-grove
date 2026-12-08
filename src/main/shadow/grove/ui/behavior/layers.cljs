@@ -22,50 +22,78 @@
                                         stop-l (layers/bind-layer! el {:on-dismiss (fn [_ _] (close!))})]
                                     (fn [] (stop-p) (stop-l))))}}})"
   (:require
+    [shadow.grove.runtime :as rt]
     [shadow.grove.ui.dom :as dom]
     [shadow.grove.ui.math :as math]
     [shadow.grove.ui.store :as store]))
 
 ;; ============================================================================
-;; 1. Document Overlay Layer Stack
+;; 1. Runtime-Scoped Overlay Layer Stack
 ;; ============================================================================
 
-(defonce layer-realm
+(defn- make-layer-realm []
   (atom {:stack []
          :persistent #{}
          :next-order 0
          :listening-count 0
          :stop-listeners nil}))
 
-(defn active-layers []
+(defonce ^:private default-layer-realm
+  (make-layer-realm))
+
+(defn- resolve-realm [target]
+  (if-let [rt-ref (rt/find-rt-ref target)]
+    (or (::realm @rt-ref)
+        (let [r (make-layer-realm)]
+          (swap! rt-ref (fn [rt] (if (::realm rt) rt (assoc rt ::realm r))))
+          (::realm @rt-ref)))
+    default-layer-realm))
+
+(defn- active-layers-in [realm]
   (filterv (fn [layer]
              (let [f (:active? layer)]
                (boolean (and f (f)))))
-    (:stack @layer-realm)))
+    (:stack @realm)))
 
-(defn in-persistent-layer? [^js target]
+(defn active-layers
+  "Returns active overlay layers for `target` (`env`, `rt-ref`, or runtime keyword),
+   or for the standalone fallback realm when omitted."
+  ([] (active-layers-in default-layer-realm))
+  ([target] (active-layers-in (resolve-realm target))))
+
+(defn- in-persistent-layer-in? [realm ^js el]
   (boolean
-    (some (fn [^js el] (dom/composed-contains? el target))
-      (:persistent @layer-realm))))
+    (some (fn [^js p-el] (dom/composed-contains? p-el el))
+      (:persistent @realm))))
 
-(defn inside-layer-tree? [layer ^js target ^js event]
+(defn in-persistent-layer?
+  ([^js el] (in-persistent-layer-in? default-layer-realm el))
+  ([^js el target] (in-persistent-layer-in? (resolve-realm target) el)))
+
+(defn- inside-layer-tree-in? [realm layer ^js el ^js event]
   (let [contains-fn (:contains? layer)]
-    (or (boolean (and contains-fn (contains-fn target event)))
+    (or (boolean (and contains-fn (contains-fn el event)))
         (boolean
           (some (fn [other]
                   (and (identical? (:parent other) layer)
-                       (inside-layer-tree? other target event)))
-            (active-layers))))))
+                       (inside-layer-tree-in? realm other el event)))
+            (active-layers-in realm))))))
+
+(defn inside-layer-tree?
+  ([layer ^js el ^js event] (inside-layer-tree-in? default-layer-realm layer el event))
+  ([layer ^js el ^js event target] (inside-layer-tree-in? (resolve-realm target) layer el event)))
 
 (defn find-layer
-  "Finds the topmost active layer containing `target`."
-  [^js target]
-  (when target
-    (some (fn [layer]
-            (let [contains-fn (:contains? layer)]
-              (when (and contains-fn (contains-fn target nil))
-                layer)))
-      (rseq (active-layers)))))
+  "Finds the topmost active layer containing `el` (scoped to `target`'s runtime realm when given)."
+  ([^js el] (find-layer el nil))
+  ([^js el target]
+   (when el
+     (let [realm (resolve-realm target)]
+       (some (fn [layer]
+               (let [contains-fn (:contains? layer)]
+                 (when (and contains-fn (contains-fn el nil))
+                   layer)))
+         (rseq (active-layers-in realm)))))))
 
 (defn pressed-scrollbar? [^js event ^js target]
   (boolean
@@ -78,17 +106,17 @@
                (and (pos? h) (> (.-offsetHeight target) h)
                     (>= (.-clientY event) (+ (.-top (.getBoundingClientRect target)) h))))))))
 
-(defn plan-outside-dismiss [^js event ^js target]
-  (if (in-persistent-layer? target)
+(defn- plan-outside-dismiss-in [realm ^js event ^js target]
+  (if (in-persistent-layer-in? realm target)
     {:dismissed [] :consume? false}
-    (loop [layers (rseq (:stack @layer-realm))
+    (loop [layers (rseq (:stack @realm))
            dismissed []
            consume? false]
       (if-let [layer (first layers)]
         (let [act-fn (:active? layer)
               is-active? (and act-fn (act-fn))]
           (if is-active?
-            (if (inside-layer-tree? layer target event)
+            (if (inside-layer-tree-in? realm layer target event)
               {:dismissed dismissed :consume? consume?}
               (let [consume' (or consume? (boolean (:modal? layer)))
                     dismissed' (conj dismissed layer)]
@@ -98,8 +126,10 @@
             (recur (next layers) dismissed consume?)))
         {:dismissed dismissed :consume? consume?}))))
 
-(defn install-global-listeners! []
-  (let [swallow-click (volatile! false)
+(defn install-global-listeners! [realm]
+  (if-not (and (exists? js/window) (exists? js/document))
+    (fn [])
+    (let [swallow-click (volatile! false)
         touch-down (volatile! nil)
         pending-click (volatile! nil)
         dismiss-all! (fn [layers ^js e]
@@ -118,7 +148,7 @@
                          (vreset! touch-down nil)
                          (vreset! pending-click nil)
                          (when-not (pressed-scrollbar? e target)
-                           (let [{:keys [dismissed consume?]} (plan-outside-dismiss e target)
+                           (let [{:keys [dismissed consume?]} (plan-outside-dismiss-in realm e target)
                                  top-d (first dismissed)]
                              (cond
                                (and top-d (= :click (:outside-press top-d)))
@@ -144,8 +174,8 @@
                            up-target (or (when (and path (pos? (.-length path))) (aget path 0))
                                          (.-target e))]
                        (when (and act-fn (act-fn)
-                                  (not (inside-layer-tree? layer up-target e)))
-                         (let [{:keys [dismissed]} (plan-outside-dismiss e target)]
+                                  (not (inside-layer-tree-in? realm layer up-target e)))
+                         (let [{:keys [dismissed]} (plan-outside-dismiss-in realm e target)]
                            (dismiss-all! dismissed e))))))
                  #js {:capture true})
         off-click (dom/on js/window "click"
@@ -163,7 +193,7 @@
                           (when-let [{:keys [x y target]} @touch-down]
                             (vreset! touch-down nil)
                             (when (<= (js/Math.hypot (- (.-clientX e) x) (- (.-clientY e) y)) 10)
-                              (let [{:keys [dismissed consume?]} (plan-outside-dismiss e target)]
+                              (let [{:keys [dismissed consume?]} (plan-outside-dismiss-in realm e target)]
                                 (dismiss-all! dismissed e)
                                 (when consume?
                                   (.preventDefault e)
@@ -174,13 +204,13 @@
                     (when (and (= "Escape" (.-key e))
                                (not (.-defaultPrevented e))
                                (not (dom/is-composing? e)))
-                      (when-let [top (peek (active-layers))]
+                      (when-let [top (peek (active-layers-in realm))]
                         (when-let [on-esc (:on-escape top)]
                           (on-esc e)))))
                   nil)
         off-blur (dom/on js/window "blur"
                    (fn [^js e]
-                     (doseq [layer (rseq (active-layers))]
+                     (doseq [layer (rseq (active-layers-in realm))]
                        (when-let [f (:on-blur layer)]
                          (f e))))
                    nil)]
@@ -189,37 +219,39 @@
       (when off-pu (off-pu))
       (when off-click (off-click))
       (when off-key (off-key))
-      (when off-blur (off-blur)))))
+      (when off-blur (off-blur))))))
 
 (defn push-layer!
-  "Pushes an overlay layer descriptor onto the global stack and returns a pop cleanup fn."
-  [layer]
-  (let [order (:next-order (swap! layer-realm update :next-order inc))
-        entry (assoc layer :order order)
-        popped? (volatile! false)]
-    (swap! layer-realm
-      (fn [r]
-        (let [r1 (-> r
-                     (update :stack conj entry)
-                     (update :listening-count inc))]
-          (if (nil? (:stop-listeners r1))
-            (assoc r1 :stop-listeners (install-global-listeners!))
-            r1))))
-    (fn []
-      (when-not @popped?
-        (vreset! popped? true)
-        (let [stop-fn (volatile! nil)]
-          (swap! layer-realm
-            (fn [r]
-              (let [cnt (max 0 (dec (:listening-count r)))
-                    r1 (-> r
-                           (update :stack (fn [s] (filterv #(not (identical? % entry)) s)))
-                           (assoc :listening-count cnt))]
-                (if (zero? cnt)
-                  (do (vreset! stop-fn (:stop-listeners r1))
-                      (assoc r1 :stop-listeners nil))
-                  r1))))
-          (when-let [f @stop-fn] (f)))))))
+  "Pushes an overlay layer descriptor onto the runtime's layer stack and returns a pop cleanup fn."
+  ([layer] (push-layer! layer nil))
+  ([layer target]
+   (let [realm (resolve-realm (or target (:target layer) (:env layer)))
+         order (:next-order (swap! realm update :next-order inc))
+         entry (assoc layer :order order)
+         popped? (volatile! false)]
+     (swap! realm
+       (fn [r]
+         (let [r1 (-> r
+                      (update :stack conj entry)
+                      (update :listening-count inc))]
+           (if (nil? (:stop-listeners r1))
+             (assoc r1 :stop-listeners (install-global-listeners! realm))
+             r1))))
+     (fn []
+       (when-not @popped?
+         (vreset! popped? true)
+         (let [stop-fn (volatile! nil)]
+           (swap! realm
+             (fn [r]
+               (let [cnt (max 0 (dec (:listening-count r)))
+                     r1 (-> r
+                            (update :stack (fn [s] (filterv #(not (identical? % entry)) s)))
+                            (assoc :listening-count cnt))]
+                 (if (zero? cnt)
+                   (do (vreset! stop-fn (:stop-listeners r1))
+                       (assoc r1 :stop-listeners nil))
+                   r1))))
+           (when-let [f @stop-fn] (f))))))))
 
 (defn dismissal?
   "True when `reason` is a dismissal reason (`:escape-key`, `:outside-press`, etc.)."
@@ -227,24 +259,25 @@
   (store/dismissal? reason))
 
 (defn bind-layer!
-  "Registers `el` on the shared overlay stack so Escape, outside-press, and optional
+  "Registers `el` on the overlay stack so Escape, outside-press, and optional
    window blur call `(on-dismiss reason event)`.
    Options:
      :on-dismiss    - (fn [reason event]) where reason is :escape-key | :outside-press | :window-blur
      :contains?     - optional (fn [target-node] bool) for additional inside elements (e.g. trigger)
      :modal?        - when true, blocks outside presses from reaching the page (default false)
      :top-layer?    - when true, promotes `el` into browser Top Layer via `popover=\"manual\"` (default false)
-     :close-on-blur? - when true, dismisses on window blur (default false)"
-  [^js el {:keys [on-dismiss contains? modal? top-layer? close-on-blur?]}]
+     :close-on-blur? - when true, dismisses on window blur (default false)
+     :target / :env - optional runtime target (`env`, `rt-ref`, or keyword) scoping the layer realm"
+  [^js el {:keys [on-dismiss contains? modal? top-layer? close-on-blur? target env]}]
   (let [active? (volatile! true)
         top? (boolean (and top-layer? (dom/supports-top-layer?)))
         layer {:el el
                :component :layer
                :modal? (boolean modal?)
                :active? (fn [] @active?)
-               :contains? (fn [^js target]
-                            (boolean (or (dom/composed-contains? el target)
-                                         (and (fn? contains?) (contains? target)))))
+               :contains? (fn [^js t]
+                            (boolean (or (dom/composed-contains? el t)
+                                         (and (fn? contains?) (contains? t)))))
                :on-escape (fn [^js e]
                             (.preventDefault e)
                             (when on-dismiss (on-dismiss :escape-key e)))
@@ -259,7 +292,7 @@
         (when-not (.matches el ":popover-open")
           (.showPopover el))
         (catch :default _)))
-    (let [pop! (push-layer! layer)]
+    (let [pop! (push-layer! layer (or target env))]
       (fn []
         (vreset! active? false)
         (pop!)
@@ -271,38 +304,42 @@
 
 (defn raise-persistent-layers!
   "Re-shows connected persistent top-layer elements (e.g. Toasts) so they always render above new popovers."
-  []
-  (doseq [^js el (:persistent @layer-realm)]
-    (when (and el (.-isConnected el) (dom/supports-top-layer?))
-      (let [focused (dom/active-element)]
-        (try
-          (when (.matches el ":popover-open")
-            (.hidePopover el))
-          (.showPopover el)
-          (catch :default _))
-        (when (and focused (not (identical? focused (dom/active-element))))
-          (dom/restore-focus! focused))))))
+  ([] (raise-persistent-layers! nil))
+  ([target]
+   (let [realm (resolve-realm target)]
+     (doseq [^js el (:persistent @realm)]
+       (when (and el (.-isConnected el) (dom/supports-top-layer?))
+         (let [focused (dom/active-element)]
+           (try
+             (when (.matches el ":popover-open")
+               (.hidePopover el))
+             (.showPopover el)
+             (catch :default _))
+           (when (and focused (not (identical? focused (dom/active-element))))
+             (dom/restore-focus! focused))))))))
 
 (defn bind-persistent-layer!
   "Promotes and registers a top-layer persistent overlay (like a Toast host) that stays interactive
    above modal dialogs and is exempt from outside-press dismissal and background inerting."
-  [^js el]
-  (when el
-    (when (dom/supports-top-layer?)
-      (.setAttribute el "popover" "manual")
-      (when (.-isConnected el)
-        (try
-          (when-not (.matches el ":popover-open")
-            (.showPopover el))
-          (catch :default _))))
-    (swap! layer-realm update :persistent conj el)
-    (fn []
-      (swap! layer-realm update :persistent disj el)
-      (when (and (dom/supports-top-layer?) (.-isConnected el))
-        (try
-          (when (.matches el ":popover-open")
-            (.hidePopover el))
-          (catch :default _))))))
+  ([^js el] (bind-persistent-layer! el nil))
+  ([^js el target]
+   (when el
+     (let [realm (resolve-realm target)]
+       (when (dom/supports-top-layer?)
+         (.setAttribute el "popover" "manual")
+         (when (.-isConnected el)
+           (try
+             (when-not (.matches el ":popover-open")
+               (.showPopover el))
+             (catch :default _))))
+       (swap! realm update :persistent conj el)
+       (fn []
+         (swap! realm update :persistent disj el)
+         (when (and (dom/supports-top-layer?) (.-isConnected el))
+           (try
+             (when (.matches el ":popover-open")
+               (.hidePopover el))
+             (catch :default _))))))))
 
 ;; ============================================================================
 ;; 2. Ref-Counted Modal Inert & Scroll Lock
@@ -331,22 +368,24 @@
   "Marks every HTMLElement sibling along the ancestor chain outside `keep-els` (and
    persistent layers / live regions) as `inert`, using ref-counting so nested modals
    release cleanly and pre-existing author-owned `inert` attributes are preserved."
-  [keep-els]
-  (let [raw-keep (vec (remove nil? keep-els))
-        ^js doc (or (when-let [^js first-el (first raw-keep)]
-                      (.-ownerDocument first-el))
-                    js/document)
-        ^js body (when doc (.-body doc))
-        live-els (if doc
-                   (let [^js nl (.querySelectorAll doc live-region-selector)
-                         n (.-length nl)]
-                     (loop [i 0 acc (transient [])]
-                       (if (= i n)
-                         (persistent! acc)
-                         (recur (inc i) (conj! acc (aget nl i))))))
-                   [])
-        persistent-els (filterv (fn [^js el] (and el (.-isConnected el)))
-                         (:persistent @layer-realm))
+  ([keep-els] (inert-outside! keep-els nil))
+  ([keep-els target]
+   (let [realm (resolve-realm target)
+         raw-keep (vec (remove nil? keep-els))
+         ^js doc (or (when-let [^js first-el (first raw-keep)]
+                       (.-ownerDocument first-el))
+                     js/document)
+         ^js body (when doc (.-body doc))
+         live-els (if doc
+                    (let [^js nl (.querySelectorAll doc live-region-selector)
+                          n (.-length nl)]
+                      (loop [i 0 acc (transient [])]
+                        (if (= i n)
+                          (persistent! acc)
+                          (recur (inc i) (conj! acc (aget nl i))))))
+                    [])
+         persistent-els (filterv (fn [^js el] (and el (.-isConnected el)))
+                          (:persistent @realm))
         all-raw (into [] (distinct) (concat raw-keep live-els persistent-els))
         targets (filterv (fn [^js el]
                            (not (some (fn [^js other]
@@ -401,7 +440,7 @@
               (if (<= cur 1)
                 (do (.delete inert-counts el)
                     (set! (.-inert el) false))
-                (.set inert-counts el (dec cur))))))))))
+                (.set inert-counts el (dec cur)))))))))))
 
 (defonce scroll-lock-state (atom {:count 0 :prev-overflow nil :prev-padding-right nil}))
 

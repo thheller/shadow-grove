@@ -506,45 +506,67 @@
                 event))))))))
 
 (defn make-dispatch
-  "Creates `(fn [callback-kw value details] -> canceled?)` for cancelable non-state actions
-   (like `:on-delete`, `:on-create`, or `:on-submit`). `details` may include `:cb` (callback/event
-   override from part props) and `:payload` (extra keys merged into emitted event maps).
+  "Creates a dispatch fn for cancelable non-state actions (like `:on-delete`, `:on-create`,
+   `:on-submit`, `:on-dismiss`, `:on-action`, `:on-dismiss-attempt`).
+   Arities:
+     (dispatch callback-kw details)      ; value-less action: invokes `(cb env details)`, emits `{:reason :source ...}`
+     (dispatch callback-kw val details)  ; value-bearing action: invokes `(cb env val details)`, emits `{:value val :reason :source ...}`
+   `details` may include:
+     :cb          - callback/event override from part props
+     :payload     - extra keys merged into emitted event maps
+     :omit-value? - omit `:value` from emitted event map (e.g. when `:payload` provides `:id`)
+     :on-result   - `(fn [res])` called with the return value of a function callback.
    Returns true when the callback/handler called `(ui/cancel! ctrl)` or `(:cancel! details)`."
   [ctx source-resolver]
-  (let [{:keys [env options emit-event event-ns swap-cancel!]} ctx]
-    (fn [cb-key val {:keys [reason event source cb payload] :as details}]
-      (let [canceled-ref (volatile! false)
-            prev-cancel (when swap-cancel! (swap-cancel! canceled-ref))
-            r (or reason :imperative)
-            src (or source
-                    (resolve-source reason
-                      (when source-resolver #(source-resolver event))))
-            opts (options)
-            cb (if (some? cb) cb (get opts cb-key))]
-        (try
-          (cond
-            (fn? cb)
-            (let [cb-details (-> (or details {})
-                                 (dissoc :cb :payload)
-                                 (assoc :reason r
-                                        :source src
-                                        :cancel! (fn [] (vreset! canceled-ref true))
-                                        :canceled? (fn [] @canceled-ref)))]
-              (cb env val cb-details))
+  (let [{:keys [env options emit-event event-ns swap-cancel!]} ctx
+        run! (fn [has-val? cb-key val {:keys [reason event source cb payload omit-value? on-result] :as details}]
+               (let [canceled-ref (volatile! false)
+                     prev-cancel (when swap-cancel! (swap-cancel! canceled-ref))
+                     r (or reason :imperative)
+                     src (or source
+                             (resolve-source reason
+                               (when source-resolver #(source-resolver event))))
+                     opts (options)
+                     cb (if (some? cb) cb (get opts cb-key))]
+                 (try
+                   (cond
+                     (fn? cb)
+                     (let [cb-details (-> (or details {})
+                                          (dissoc :cb :payload :omit-value? :on-result)
+                                          (assoc :reason r
+                                                 :source src
+                                                 :cancel! (fn [] (vreset! canceled-ref true))
+                                                 :canceled? (fn [] @canceled-ref)))
+                           res (if has-val?
+                                 (cb env val cb-details)
+                                 (cb env cb-details))]
+                       (when (fn? on-result)
+                         (on-result res)))
 
-            (and (some? cb) (fn? emit-event))
-            (emit-event cb (merge {:value val :reason r :source src} payload) event)
+                     (and (some? cb) (fn? emit-event))
+                     (let [base (if (and has-val? (not omit-value?))
+                                  {:value val :reason r :source src}
+                                  {:reason r :source src})]
+                       (emit-event cb (merge base payload) event))
 
-            (and (nil? cb) event-ns (fn? emit-event))
-            (let [n (name cb-key)
-                  ev-name (if (str/starts-with? n "on-") (subs n 3) n)
-                  ev-id (keyword event-ns ev-name)]
-              (emit-event {:e ev-id :e/bubble? false}
-                (merge {:value val :reason r :source src} payload)
-                event)))
-          (finally
-            (when swap-cancel! (swap-cancel! prev-cancel))))
-        @canceled-ref))))
+                     (and (nil? cb) event-ns (fn? emit-event))
+                     (let [n (name cb-key)
+                           ev-name (if (str/starts-with? n "on-") (subs n 3) n)
+                           ev-id (keyword event-ns ev-name)
+                           base (if (and has-val? (not omit-value?))
+                                  {:value val :reason r :source src}
+                                  {:reason r :source src})]
+                       (emit-event {:e ev-id :e/bubble? false}
+                         (merge base payload)
+                         event)))
+                   (finally
+                     (when swap-cancel! (swap-cancel! prev-cancel))))
+                 @canceled-ref))]
+    (fn
+      ([cb-key details]
+       (run! false cb-key nil details))
+      ([cb-key val details]
+       (run! true cb-key val details)))))
 
 (defn settle-draft
   "Clears a drag/edit draft once the committed value arrives in `store`, so a controlled

@@ -42,6 +42,7 @@
   (field store)
   (field state-key)
   (field draft-key)
+  (field env)
   (field set-fn)
   (field step-fn)
   (field large-step-fn)
@@ -56,6 +57,7 @@
   (field ^pointer/DragSession drags)
 
   (constructor [_ ctx opts]
+    (set! env (:env ctx))
     (set! store (:store ctx))
     (set! state-key (or (:key opts) :positions))
     (set! draft-key (or (:draft opts) :move-draft))
@@ -120,7 +122,7 @@
             (let [k0 (first ks)
                   lbl (or (when (fn? label-fn) (label-fn k0))
                           (if (keyword? k0) (name k0) (str k0)))]
-              (dom/announce!
+              (dom/announce! env
                 ((or message-fn move-message) {:keys (vec ks) :label lbl :at (get next-map k0)})
                 {:priority :assertive})))
           done?))))

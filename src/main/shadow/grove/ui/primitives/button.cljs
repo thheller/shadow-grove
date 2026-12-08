@@ -48,7 +48,7 @@
   (field env)
   (field store)
   (field options-fn)
-  (field emit-event)
+  (field dispatch-fn)
   (field run-seq 0)
   (field announce-timer nil)
   (field ^boolean was-pending? false)
@@ -60,7 +60,7 @@
       (set! env (:env ctx))
       (set! store st)
       (set! options-fn (:options ctx))
-      (set! emit-event (:emit-event ctx))
+      (set! dispatch-fn (:dispatch ctx))
       (set! run-seq 0)
       (set! announce-timer nil)
       (set! was-pending? (boolean (:pending? (store/store-get st))))
@@ -96,7 +96,7 @@
                         (:pending-announcement opts)
                         default-pending-announcement)]
               (when (and (string? msg) (seq msg))
-                (dom/announce! msg)))))
+                (dom/announce! env msg)))))
         pending-announce-delay-ms)))
 
   (sync-pending-announcement! [this]
@@ -113,27 +113,16 @@
         (do
           (when event (.preventDefault event))
           false)
-        (let [opts (options-fn)
-              src (dom/source-of event)
-              on-act (:on-action opts)]
+        (do
           (store/store-set! store {:error nil})
           (try
-            (cond
-              (fn? on-act)
-              (let [res (on-act env {:reason :action
-                                     :source src
-                                     :event event
-                                     :wait-until! #(p/-action-wait-until! this %)})]
-                (when (thenable? res)
-                  (p/-action-wait-until! this res)))
-
-              (and (some? on-act) (fn? emit-event))
-              (emit-event on-act {:reason :action :source src} event)
-
-              (fn? emit-event)
-              (emit-event {:e ::action :e/bubble? false}
-                {:reason :action :source src}
-                event))
+            (dispatch-fn :on-action
+              {:reason :action
+               :event event
+               :wait-until! #(p/-action-wait-until! this %)
+               :on-result (fn [res]
+                            (when (thenable? res)
+                              (p/-action-wait-until! this res)))})
             true
             (catch :default err
               (store/store-set! store {:error err :pending? false})

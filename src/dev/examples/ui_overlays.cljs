@@ -327,7 +327,7 @@
     (sg/run-tx ev-env (set-env! value)))
 
   (event ::send-modal-toast! [ev-env _ _]
-    (c/log! "modal toast sent" {:active-layers (count (layers/active-layers))})
+    (c/log! "modal toast sent" {:active-layers (count (layers/active-layers ev-env))})
     (toast/add! ev-env
       {:title "Notification above modal"
        :description "Persistent Top Layer stays visible and interactive."

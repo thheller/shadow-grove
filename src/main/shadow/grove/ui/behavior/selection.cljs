@@ -112,7 +112,7 @@
                                    msg (if (fn? message-fn)
                                          (message-fn n)
                                          (str n " " (if (= n 1) "item" "items") " selected."))]
-                               (dom/announce! msg)))))))}))))
+                               (dom/announce! (:env ctx) msg)))))))}))))
 
   (touches? [_ state k]
     (let [d (get state draft-key)]
@@ -262,6 +262,7 @@
             (recur (inc i) rows row (str cell ch) false)))))))
 
 (modern/defclass CellRange
+  (field env)
   (field store)
   (field state-key)
   (field ^focus/GridFocus grid)
@@ -274,6 +275,7 @@
   (field ^pointer/DragSession drags)
 
   (constructor [_ ctx opts]
+    (set! env (:env ctx))
     (set! store (:store ctx))
     (set! state-key (or (:key opts) :range))
     (set! grid (:grid opts))
@@ -305,7 +307,7 @@
 
   (say! [this rng]
     (when-let [b (.bounds this {state-key rng})]
-      (dom/announce! ((or message-fn cell-range-message) b))))
+      (dom/announce! env ((or message-fn cell-range-message) b))))
 
   (bounds [_ state]
     (if-let [rng (get state state-key)]

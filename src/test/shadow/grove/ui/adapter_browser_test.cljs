@@ -576,3 +576,49 @@
            (is (false? (:installed? @dom/modality-state)))
            (dom/track-input!)
            (is (true? (:installed? @dom/modality-state))))]))))
+
+(defn- track-el-bind! [el log-atom tag]
+  (swap! log-atom conj [:mount tag (.-isConnected el)])
+  (fn []
+    (swap! log-atom conj [:unmount tag])))
+
+(defc ui-element-bind-harness [state-ref log-atom]
+  (bind {:keys [tag count extra?]} (sg/watch state-ref))
+  (render
+    (<< [:div
+         [:span {:data-test "eb-count"} (str count)]
+         [:div {:data-test "eb-single"
+                :ui/bind [track-el-bind! log-atom tag]}]
+         [:div {:data-test "eb-multi"
+                :ui/binds [(when true [track-el-bind! log-atom :a])
+                           (when extra? [track-el-bind! log-atom :b])]}]])))
+
+(deftest ui-bind-and-binds-lifecycle-test
+  (let [state-ref (atom {:tag :first :count 0 :extra? false})
+        log-atom (atom [])
+        {:keys [q unmount!]} (mount-test! (ui-element-bind-harness state-ref log-atom))]
+    (t/async done
+      (run-steps! done unmount!
+        [(fn []
+           (is (= [[:mount :first true] [:mount :a true]] @log-atom)
+               ":ui/bind and :ui/binds mount in Phase 2 after DOM insertion")
+           ;; Unrelated re-render does NOT re-bind equal specs
+           (swap! state-ref update :count inc))
+         (fn []
+           (is (= "1" (.-textContent (q "[data-test='eb-count']"))))
+           (is (= [[:mount :first true] [:mount :a true]] @log-atom)
+               "equal bind specs skip teardown/rebind across re-renders")
+           ;; Changing spec tears down old and binds new; adding :b to :ui/binds keeps :a intact
+           (swap! state-ref assoc :tag :second :extra? true))
+         (fn []
+           (is (= [[:mount :first true]
+                   [:mount :a true]
+                   [:unmount :first]
+                   [:mount :second true]
+                   [:mount :b true]]
+                  @log-atom))
+           (unmount!))
+         (fn []
+           (is (= #{:first :second :a :b}
+                  (set (keep (fn [[op tag]] (when (= op :unmount) tag)) @log-atom)))
+               "unmounting component runs every :ui/bind and :ui/binds cleanup"))]))))

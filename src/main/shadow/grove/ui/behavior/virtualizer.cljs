@@ -14,16 +14,17 @@
      (virtual-scroll-to-index! v idx & [{:keys [align behavior]}]) ; align: :auto|:start|:end|:center
      (virtual-refresh! v) (virtual-reset! v) (virtual-destroy! v) (virtual-set-viewport! v offset viewport)
    - `Virtualizer` implements `IDeref` (`{:items ... :size ...}`), `IWatchable` (`sg/watch`),
-     and `IRefDestroy` (disconnects scroller and resize observers on unmount).
+     `IRefDestroy` (disconnects scroller and resize observers on unmount), and `p/IElementBind`
+     for `:ui/bind virt` (and `:ui/bind [virtualizer/bind-measure virt idx]` on rows).
 
-   Usage in `store/define-primitive` (or standalone):
-     :api (fn [_] (virtualizer/create-virtualizer {:count #(count items) :estimate (constantly 40)}))
-     :slots {:scroller {:bind (fn [el {:keys [api]}] (virtualizer/virtual-connect api el))}
-             :item     {:bind (fn [el {:keys [api props]}]
-                                (virtualizer/virtual-measure api (:index props) el))}}"
+   Usage in a `defc` (via `:ui/bind`) or `store/define-primitive`:
+     (ref virt (virtualizer/create-virtualizer {:count #(count items) :estimate (constantly 40)}))
+     (bind {:keys [items size]} (sg/watch virt))
+     ;; [:div {:ui/bind virt} [:div {:style {:height (str size \"px\")}} ... [:div {:ui/bind [virtualizer/bind-measure virt idx]}]]]"
   (:require
     [shadow.cljs.modern :as modern]
-    [shadow.grove.protocols :as gp]))
+    [shadow.grove.protocols :as gp]
+    [shadow.grove.ui.protocols :as p]))
 
 (modern/defclass Virtualizer
   (field count-fn)
@@ -107,6 +108,10 @@
   gp/IRefDestroy
   (-ref-destroy! [this]
     (.destroy! this))
+
+  p/IElementBind
+  (-bind-element! [this el _env]
+    (.connect this el))
 
   Object
   (size-of [_ idx]
@@ -357,6 +362,10 @@
 (defn virtual-subscribe [^Virtualizer v listener] (.subscribe v listener))
 (defn virtual-connect [^Virtualizer v el] (.connect v el))
 (defn virtual-measure [^Virtualizer v idx el] (.measure v idx el))
+(defn bind-measure
+  "Element-first wrapper around `virtual-measure` for `:ui/bind [virtualizer/bind-measure virt idx]`."
+  [el ^Virtualizer v idx]
+  (.measure v idx el))
 (defn virtual-scroll-to-index!
   ([^Virtualizer v idx] (.scroll-to-index! v idx nil))
   ([^Virtualizer v idx opts] (.scroll-to-index! v idx opts)))

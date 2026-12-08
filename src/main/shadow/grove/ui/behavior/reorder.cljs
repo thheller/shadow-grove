@@ -138,6 +138,7 @@
 ;; ============================================================================
 
 (modern/defclass ReorderBehavior
+  (field env)
   (field store)
   (field value-key)
   (field draft-key)
@@ -157,6 +158,7 @@
     (let [st (:store ctx)
           vk (or (:key opts) :order)
           dk (or (:draft opts) :reorder-draft)]
+      (set! env (:env ctx))
       (set! store st)
       (set! value-key vk)
       (set! draft-key dk)
@@ -216,7 +218,7 @@
                   (if (keyword? k) (name k) (str k)))
           pos (inc (max 0 (index-of ord k)))
           msg {:type type :key k :label lbl :count (or cnt 1) :position pos :total (count ord)}]
-      (dom/announce! ((or message-fn reorder-message) msg) {:priority :assertive})))
+      (dom/announce! env ((or message-fn reorder-message) msg) {:priority :assertive})))
 
   (is-disabled? [_ k]
     (when-let [entry (get items-map k)]

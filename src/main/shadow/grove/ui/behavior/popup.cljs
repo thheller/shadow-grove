@@ -364,7 +364,8 @@
           modal? (.effective-modal? this)
           trap? (.effective-trap? this)
           trig (.trigger-el this)
-          parent-layer (when trig (layers/find-layer trig))]
+          env (:env ctx)
+          parent-layer (when trig (layers/find-layer trig env))]
       (when (and bd-el (not backdrop-open?))
         (set! backdrop-open? true)
         (.removeAttribute bd-el "hidden")
@@ -372,7 +373,7 @@
         (add-cleanup! (layers/animate-in! bd-el)))
       (.removeAttribute el "hidden")
       (show-top-layer! el)
-      (layers/raise-persistent-layers!)
+      (layers/raise-persistent-layers! env)
       (when (and (:positioned? cfg) (not (:inline? content-props)))
         (add-cleanup!
           (layers/position!
@@ -413,11 +414,12 @@
             nil)))
       (when modal?
         (add-cleanup! (layers/lock-scroll!))
-        (add-cleanup! (layers/inert-outside! [el bd-el])))
+        (add-cleanup! (layers/inert-outside! [el bd-el] env)))
       (add-cleanup!
         (layers/push-layer!
           {:parent parent-layer
            :el el
+           :env env
            :modal? modal?
            :shield? (boolean (:shield? cfg))
            :outside-press (if (= :none (:outside-press cfg)) :none (:outside-press cfg))
@@ -514,20 +516,7 @@
           o (options-fn)
           dismissible? (if (contains? o :dismissible?) (boolean (:dismissible? o)) true)]
       (if-not dismissible?
-        (let [cb (:on-dismiss-attempt o)
-              emit (:emit-event ctx)
-              ens (:event-ns ctx)]
-          (cond
-            (fn? cb)
-            (cb (:env ctx) {:reason reason :event event})
-
-            (and (some? cb) (fn? emit))
-            (emit cb {:reason reason} event)
-
-            (and (nil? cb) ens (fn? emit))
-            (emit {:e (keyword ens "dismiss-attempt") :e/bubble? false}
-              {:reason reason}
-              event)))
+        ((:dispatch ctx) :on-dismiss-attempt {:reason reason :event event})
         (do
           (set! return-focus? (boolean focus?))
           (change-fn :open? false {:reason reason :event event})))))

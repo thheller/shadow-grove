@@ -2,7 +2,7 @@
   "Core behavioral protocols for `shadow.grove.ui`.
    Provides static protocol dispatch across primitives and controllers so imperative
    operations compile cleanly under Closure `:advanced` DCE and remain extensible:
-   - Handles & cancellation: `IPrimitiveHandle`, `ICancelable`
+   - Handles & cancellation: `IPrimitiveHandle`, `ICancelable`, `IElementBind`
    - High-level primitive controls: `IOverlay`, `IToggle`, `IValue`
    - Behavior controllers: `IRoving`, `IRovingScope`, `IViewport`, `IArea`,
      `IAsyncAction`, `IUndoStack`, `IListbox`, `ISelection`, `IPopupController`.")
@@ -15,6 +15,11 @@
   "Implemented by primitive handles and instances to synchronously cancel an active change event."
   (-cancel! [this])
   (-canceled? [this]))
+
+(defprotocol IElementBind
+  "Implemented by standalone behavior controllers (e.g. `Virtualizer`, `StickToBottom`) so they
+   can be attached directly to DOM elements via `:ui/bind` / `:ui/binds`."
+  (-bind-element! [this el env]))
 
 (defprotocol IOverlay
   "Implemented by overlay primitives and controllers (Dialog, Alert Dialog, Drawer, Popover, Tooltip, Select, Collapsible)."

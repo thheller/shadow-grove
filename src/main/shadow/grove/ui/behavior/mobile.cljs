@@ -2,21 +2,31 @@
   "Mobile visual viewport, safe-area inset, on-screen keyboard avoidance, and sheet breakpoint helpers.
 
    Exports:
-   - `(matches-sheet?)`: true for `(max-width: 640px) and (pointer: coarse)`.
+   - `(matches-sheet?)`: one-shot check for `(max-width: 640px) and (pointer: coarse)`.
+   - `(create-sheet-media & [opts])`: reactive `SheetMedia` (`IDeref` + `IWatchable` + `IRefDestroy`)
+     watching `(max-width: 640px) and (pointer: coarse)` (or custom `:query` / `:view`).
+   - `(sheet?)`: reactive `defc` bind helper `(bind sheet? (mobile/sheet?))` lazily shared on `rt-ref`.
    - `(bind-viewport! el opts?)` (`:on-change` callback): sets `--keyboard-inset`,
      `--visual-viewport-width`, `--visual-viewport-height`, `--visual-viewport-top`,
-     and `data-keyboard` on `el`; returns a zero-arg cleanup fn.
+     and `data-keyboard` on `el`; returns a zero-arg cleanup fn. Works with `:ui/bind`.
    - `(bind-avoid-keyboard! el)`: lifts a fixed/sticky bottom bar via CSS `translate`
-     above the on-screen keyboard and toggles `data-keyboard`; returns cleanup fn.
+     above the on-screen keyboard and toggles `data-keyboard`; returns cleanup fn. Works with `:ui/bind`.
    - `measure-viewport` [view vv], `keyboard-inset` [view size keyboard].
 
    Usage:
-     (store/define-primitive
-       {:name :sheet :state (fn [_] {:open? false})
-        :slots {:root {:bind (fn [el _] (mobile/bind-viewport! el nil))}
-                :footer {:bind (fn [el _] (mobile/bind-avoid-keyboard! el))}}})"
+     ;; In a defc component:
+     (bind sheet? (mobile/sheet?))
+     ;; [:div {:ui/bind mobile/bind-avoid-keyboard!} ...]
+     ;; [:div {:ui/bind [mobile/bind-viewport! {:on-change on-vp}]} ...]"
   (:require
-    [clojure.string :as str]))
+    [clojure.string :as str]
+    [shadow.cljs.modern :as modern]
+    [shadow.grove :as sg]
+    [shadow.grove.protocols :as gp]
+    [shadow.grove.runtime :as rt]))
+
+(def ^:const sheet-media-query
+  "(max-width: 640px) and (pointer: coarse)")
 
 (defn matches-sheet?
   "True when the viewport matches the responsive mobile sheet breakpoint
@@ -25,7 +35,118 @@
   (boolean
     (and (exists? js/window)
          (fn? (.-matchMedia js/window))
-         (.-matches (.matchMedia js/window "(max-width: 640px) and (pointer: coarse)")))))
+         (.-matches (.matchMedia js/window sheet-media-query)))))
+
+(modern/defclass SheetMedia
+  (field query-str)
+  (field view-opt)
+  (field ^boolean state false)
+  (field listeners)
+  (field watches {})
+  (field mql nil)
+  (field on-change nil)
+
+  (constructor [this opts]
+    (let [o (or opts {})]
+      (set! query-str (or (:query o) sheet-media-query))
+      (set! view-opt (:view o))
+      (set! state (boolean (:initial o)))
+      (set! listeners (js/Set.))
+      (set! watches {})
+      (set! mql nil)
+      (set! on-change
+        (fn []
+          (let [nxt (.read-now this)]
+            (when (not= nxt state)
+              (set! state nxt)
+              (doseq [l (js/Array.from listeners)]
+                (l nxt))))))))
+
+  cljs.core/IDeref
+  (-deref [this]
+    (.get-state this))
+
+  cljs.core/IWatchable
+  (-notify-watches [this _oldval _newval]
+    this)
+  (-add-watch [this k f]
+    (when-let [old-unsub (get watches k)]
+      (old-unsub))
+    (let [prev-ref (volatile! (.get-state this))
+          unsub (.subscribe this
+                  (fn [next-st]
+                    (let [prev @prev-ref]
+                      (vreset! prev-ref next-st)
+                      (when (not= prev next-st)
+                        (f k this prev next-st)))))]
+      (set! watches (assoc watches k unsub)))
+    this)
+  (-remove-watch [this k]
+    (when-let [unsub (get watches k)]
+      (unsub)
+      (set! watches (dissoc watches k)))
+    this)
+
+  gp/IRefDestroy
+  (-ref-destroy! [_]
+    (doseq [[_ unsub] watches]
+      (when unsub (unsub)))
+    (set! watches {})
+    (.clear listeners)
+    (when mql
+      (.removeEventListener ^js mql "change" on-change)
+      (set! mql nil)))
+
+  Object
+  (media-query [_]
+    (let [^js view (or view-opt (when (exists? js/window) js/window))]
+      (when (and view (fn? (.-matchMedia view)))
+        (.matchMedia view query-str))))
+
+  (read-now [this]
+    (if-let [^js q (or mql (.media-query this))]
+      (boolean (.-matches q))
+      state))
+
+  (get-state [this]
+    (let [nxt (.read-now this)]
+      (when (not= nxt state)
+        (set! state nxt))
+      state))
+
+  (subscribe [this listener]
+    (let [entry (fn [st] (listener st))]
+      (.add listeners entry)
+      (when (= 1 (.-size listeners))
+        (when-let [^js q (.media-query this)]
+          (set! mql q)
+          (set! state (boolean (.-matches q)))
+          (.addEventListener q "change" on-change)))
+      (fn []
+        (when (and (.delete listeners entry) (zero? (.-size listeners)))
+          (when mql
+            (.removeEventListener ^js mql "change" on-change)
+            (set! mql nil)))))))
+
+(defn create-sheet-media
+  "Creates a reactive `SheetMedia` watcher (`IDeref` + `IWatchable` + `IRefDestroy`)
+   for `(max-width: 640px) and (pointer: coarse)` (or custom `:query`/`:view`/`:initial`)."
+  ([] (create-sheet-media nil))
+  ([opts] (SheetMedia. opts)))
+
+(defn sheet?
+  "Reactive bind helper for `(bind mobile? (mobile/sheet?))` inside a `defc`.
+   Lazily caches a shared `SheetMedia` watcher on `rt-ref` and watches it via `sg/watch`."
+  []
+  (when-not rt/*env*
+    (throw (ex-info "mobile/sheet? can only be used in component bind" {})))
+  (let [rt-ref (or (rt/find-rt-ref rt/*env*)
+                   (throw (ex-info "mobile/sheet? requires ::sg/runtime-ref in env" {:env rt/*env*})))
+        media (or (::sheet-media @rt-ref)
+                  (let [m (create-sheet-media)]
+                    (swap! rt-ref (fn [rt] (if (::sheet-media rt) rt (assoc rt ::sheet-media m))))
+                    (::sheet-media @rt-ref)))]
+    (sg/watch media)))
 
 ;; ============================================================================
 ;; 1. Visual Viewport & On-Screen Keyboard Measurement

@@ -1,30 +1,37 @@
 (ns shadow.grove.ui.behavior.shortcuts
   "Platform-aware keyboard shortcut parsing, formatting, ARIA attributes, and layer- and
-   scope-aware page/local shortcut registries.
+   scope-aware runtime shortcut registry.
 
    Public API:
      Formatting & matching:
-       (set-platform! plat) (is-apple?) ; plat: :apple | :other | nil
+       (is-apple?) (is-apple? target) (set-platform! target plat) ; plat: :apple | :other | nil
        (aria-keyshortcuts shortcut & [apple?]) (format-shortcut shortcut & [apple?])
        (matched-shortcut ev shortcut & [apple?]) (matches-shortcut? ev shortcut & [apple?])
        (has-command-modifier? keys) (is-typing-in? target)
        (shortcut-order layer find-layer-fn persistent-fn) (shortcut-allowed? order blocking)
      Runtime & `rt-ref` integration:
-       (init! rt-ref) (get-registry target) (entries) (entries target)
+       (init! rt-ref & [opts]) (get-registry target) (destroy-shortcuts! target)
+       (entries) ; reactive defc bind helper
+       (scope! scope-name active?) ; reactive defc hook helper (ref-counted per component)
        (use [specs]) / (use keys handler & [opts]) ; component-scoped ref initializer
-     Registry (`ShortcutsRegistry`, `IDeref` + `IWatchable` + `IRefDestroy`, plus `global-shortcuts`):
-       (create-shortcuts) (destroy-shortcuts! reg)
-       (register-shortcut! [target] keys handler & [opts])
+     Registry ops (`target`: `tx-env` for `set-scope!`, component `env`, `fx-env`, `rt-ref`, or keyword):
+       (register-shortcut! target keys handler & [opts])
          handler: (fn [dom-ev]), event keyword, event map, or deftx
          opts: :scope, :when, :layer, :allow-in-input (:modifier | true | false), :repeat?, :description
-       (list-shortcuts [target]) (set-scope! [target] scope active?) (scope-active? [target] scope)
+       (list-shortcuts target) (set-scope! target scope active?) (scope-active? target scope)
 
    Usage:
      ;; App init
      (shortcuts/init! app)
 
+     ;; Inside a deftx transaction
+     (-> tx-env
+         (assoc-in [:ui :mode] :editor)
+         (shortcuts/set-scope! :editor true))
+
      ;; Inside a defc component (dispatches component/tx events and cleans up on unmount)
      (ref _ (shortcuts/use \"mod+k\" ::open-palette! {:description \"Open command palette\"}))
+     (hook (shortcuts/scope! :editor editing?))
      (bind active-shortcuts (shortcuts/entries))"
   (:refer-clojure :exclude [use])
   (:require
@@ -41,28 +48,29 @@
 ;; 1. Platform Detection & Shortcut Matching / Formatting (Pure CLJS)
 ;; ============================================================================
 
-(defonce ^:private platform-override (atom nil))
 (defonce ^:private cached-apple (atom nil))
 
-(defn set-platform!
-  "Overrides platform detection (`:apple`, `:other`, or `nil` to auto-detect). Useful in tests."
-  [plat]
-  (reset! platform-override plat))
+(declare get-registry)
+
+(defn- detect-apple? []
+  (let [c @cached-apple]
+    (if (some? c)
+      c
+      (let [detected (boolean
+                       (and (exists? js/navigator)
+                            (re-find #"Mac|iPhone|iPad|iPod"
+                              (or (.-platform js/navigator) (.-userAgent js/navigator) ""))))]
+        (reset! cached-apple detected)
+        detected))))
 
 (defn is-apple?
-  "True on macOS/iOS/iPadOS (or when `(set-platform! :apple)` is set)."
-  []
-  (if-let [ov @platform-override]
-    (= ov :apple)
-    (let [c @cached-apple]
-      (if (some? c)
-        c
-        (let [detected (boolean
-                         (and (exists? js/navigator)
-                              (re-find #"Mac|iPhone|iPad|iPod"
-                                (or (.-platform js/navigator) (.-userAgent js/navigator) ""))))]
-          (reset! cached-apple detected)
-          detected)))))
+  "True on macOS/iOS/iPadOS. When given a runtime `target` (`env`, `rt-ref`, or runtime keyword),
+   respects any per-runtime `:platform` override configured via `init!` or `set-platform!`."
+  ([] (detect-apple?))
+  ([target]
+   (if-let [reg (get-registry target)]
+     (.apple? ^js reg)
+     (detect-apple?))))
 
 (def ^:private key-names
   {"alt" "Alt"
@@ -261,13 +269,13 @@
         v (if (fn? ks) (ks) ks)]
     (when (and (string? v) (not (str/blank? v))) v)))
 
-(defn- top-blocking-order []
-  (let [blocking (filterv :modal? (layers/active-layers))]
+(defn- top-blocking-order [rt-ref]
+  (let [blocking (filterv :modal? (layers/active-layers rt-ref))]
     (when (seq blocking)
       (:order (peek blocking)))))
 
-(defn- escapes-layer-above? [order]
-  (let [active (layers/active-layers)
+(defn- escapes-layer-above? [rt-ref order]
+  (let [active (layers/active-layers rt-ref)
         top (when (seq active) (peek active))]
     (boolean
       (and top
@@ -275,15 +283,21 @@
            (> (or (:order top) 0) order)))))
 
 (modern/defclass ShortcutsRegistry
+  (field rt-ref)
+  (field platform nil)
   (field entries [])
   (field scopes #{})
+  (field hook-scopes {})
   (field ^number next-id 0)
   (field off-keydown nil)
   (field watches {})
 
-  (constructor [_]
+  (constructor [_ runtime-ref opts]
+    (set! rt-ref runtime-ref)
+    (set! platform (:platform opts))
     (set! entries [])
     (set! scopes #{})
+    (set! hook-scopes {})
     (set! next-id 0)
     (set! off-keydown nil)
     (set! watches {}))
@@ -309,6 +323,21 @@
     (.destroy! this))
 
   Object
+  (apple? [_]
+    (if (some? platform)
+      (= platform :apple)
+      (detect-apple?)))
+
+  (configure! [this opts]
+    (when (contains? opts :platform)
+      (.set-platform! this (:platform opts))))
+
+  (set-platform! [this plat]
+    (when (not= platform plat)
+      (.with-watch-notify this
+        (fn []
+          (set! platform plat)))))
+
   (with-watch-notify [this f]
     (if (seq watches)
       (let [prev (.list-shortcuts this)
@@ -319,19 +348,21 @@
         res)
       (f)))
 
-  (runnable-order [_ entry blocking]
+  (runnable-order [this entry blocking]
     (let [{:keys [scope layer] when-fn :when} (:options entry)]
       (cond
-        (and (some? scope) (not (contains? scopes scope))) nil
+        (and (some? scope) (not (.scope-active? this scope))) nil
         (and (fn? when-fn) (not (when-fn))) nil
         :else
-        (let [ord (shortcut-order layer layers/find-layer layers/in-persistent-layer?)]
+        (let [ord (shortcut-order layer
+                    #(layers/find-layer % rt-ref)
+                    #(layers/in-persistent-layer? % rt-ref))]
           (when (shortcut-allowed? ord blocking)
             ord)))))
 
   (on-keydown [this ^js event]
     (when-not (or (.-defaultPrevented event) (dom/is-composing? event))
-      (let [apple? (is-apple?)
+      (let [apple? (.apple? this)
             ctx-ref (volatile! nil)
             get-ctx (fn []
                       (or @ctx-ref
@@ -339,7 +370,7 @@
                                          (aget (.composedPath event) 0)
                                          (.-target event))
                                 c {:typing? (is-typing-in? target)
-                                   :blocking (top-blocking-order)}]
+                                   :blocking (top-blocking-order rt-ref)}]
                             (vreset! ctx-ref c)
                             c)))
             best (reduce
@@ -371,7 +402,7 @@
         (when (and best
                    (or (not (.-repeat event)) (:repeat? (:options (:entry best))))
                    (not (and (= "Escape" (.-key event))
-                             (escapes-layer-above? (:order best)))))
+                             (escapes-layer-above? rt-ref (:order best)))))
           (.preventDefault event)
           ((:handler (:entry best)) event)))))
 
@@ -396,8 +427,8 @@
               (set! off-keydown nil)))))))
 
   (list-shortcuts [this]
-    (let [blocking (when (exists? js/document) (top-blocking-order))
-          apple? (is-apple?)]
+    (let [blocking (when (exists? js/document) (top-blocking-order rt-ref))
+          apple? (.apple? this)]
       (into []
         (keep (fn [entry]
                 (when-let [ks (entry-keys entry)]
@@ -414,78 +445,113 @@
       (fn []
         (set! scopes (if active? (conj scopes scope-name) (disj scopes scope-name))))))
 
+  (acquire-scope! [this scope-name]
+    (.with-watch-notify this
+      (fn []
+        (set! hook-scopes (update hook-scopes scope-name (fnil inc 0))))))
+
+  (release-scope! [this scope-name]
+    (.with-watch-notify this
+      (fn []
+        (let [n (dec (get hook-scopes scope-name 0))]
+          (set! hook-scopes
+            (if (pos? n)
+              (assoc hook-scopes scope-name n)
+              (dissoc hook-scopes scope-name)))))))
+
   (scope-active? [_ scope-name]
-    (contains? scopes scope-name))
+    (or (contains? scopes scope-name)
+        (pos? (get hook-scopes scope-name 0))))
 
   (destroy! [this]
     (.with-watch-notify this
       (fn []
         (set! entries [])
-        (set! scopes #{})))
+        (set! scopes #{})
+        (set! hook-scopes {})))
     (set! watches {})
     (when off-keydown
       (off-keydown)
       (set! off-keydown nil))))
 
-(defn create-shortcuts
-  "Creates an isolated `ShortcutsRegistry` (respecting active modal layers, scopes, and text inputs)."
-  []
-  (ShortcutsRegistry.))
-
-(defonce global-shortcuts
-  (create-shortcuts))
-
 (defn get-registry
-  "Returns the `ShortcutsRegistry` from a `ShortcutsRegistry`, component `env`, `fx-env`,
-   `rt-ref`, or runtime keyword — or `nil` if `shortcuts/init!` has not been called."
+  "Returns the `ShortcutsRegistry` from component `env`, `fx-env`, `rt-ref`, or runtime keyword
+   — or `nil` if `shortcuts/init!` has not been called."
   [target]
-  (cond
-    (instance? ShortcutsRegistry target)
+  (if (instance? ShortcutsRegistry target)
     target
+    (when-let [rt-ref (rt/find-rt-ref target)]
+      (::registry @rt-ref))))
 
-    (map? target)
-    (when-let [rt-ref (::sg/runtime-ref target)]
-      (::registry @rt-ref))
-
-    (rt/ref? target)
-    (::registry @target)
-
-    (keyword? target)
-    (when-let [rt-ref (get @rt/known-runtimes-ref target)]
-      (::registry @rt-ref))
-
-    :else nil))
-
-(defn- resolve-registry! [target]
+(defn- resolve-registry! ^ShortcutsRegistry [target]
   (or (get-registry target)
-      (throw (ex-info "shortcuts registry not found; call (shortcuts/init! rt-ref) during app init or pass a ShortcutsRegistry"
+      (throw (ex-info "shortcuts registry not found; call (shortcuts/init! rt-ref) during app init"
                {:target target}))))
 
+(defn- fx-handler [{::sg/keys [runtime-ref]} [action arg1 arg2]]
+  (when-let [^ShortcutsRegistry reg (get-registry runtime-ref)]
+    (case action
+      :set-scope (.set-scope! reg arg1 (boolean arg2)))))
+
 (defn init!
-  "Initializes a `ShortcutsRegistry` on `rt-ref`.
-   Idempotent on hot-reload; returns `rt-ref`."
-  [rt-ref]
-  (let [rt-ref (sg/get-runtime rt-ref)]
-    (when-not (::registry @rt-ref)
-      (let [reg (create-shortcuts)]
-        (swap! rt-ref
-          (fn [rt]
-            (if (::registry rt)
-              rt
-              (assoc rt ::registry reg))))))
-    rt-ref))
+  "Initializes a `ShortcutsRegistry` on `rt-ref` and registers `::fx` so `deftx` handlers can
+   thread `(shortcuts/set-scope! ...)`.
+   Options:
+     :platform - optional `:apple` | `:other` | `nil` (auto-detect).
+   Safe to call repeatedly across hot-reloads without replacing the existing registry."
+  ([rt-ref] (init! rt-ref {}))
+  ([rt-ref opts]
+   (let [rt-ref (sg/get-runtime rt-ref)
+         opts (or opts {})]
+     (if-let [^ShortcutsRegistry existing (::registry @rt-ref)]
+       (.configure! existing opts)
+       (let [reg (ShortcutsRegistry. rt-ref opts)]
+         (swap! rt-ref
+           (fn [rt]
+             (if (::registry rt)
+               rt
+               (assoc rt ::registry reg))))))
+     (sg/reg-fx rt-ref ::fx fx-handler)
+     rt-ref)))
+
+(defn set-platform!
+  "Overrides platform detection (`:apple`, `:other`, or `nil` to auto-detect) on the runtime's
+   `ShortcutsRegistry`."
+  [target plat]
+  (let [^ShortcutsRegistry reg (resolve-registry! target)]
+    (.set-platform! reg plat)))
 
 (defn entries
   "Reactive bind helper for `(bind xs (shortcuts/entries))` inside a `defc`.
-   With no args, resolves the `ShortcutsRegistry` from `rt-ref` in component `env` (installed by
-   `shortcuts/init!`) and watches it via `sg/watch`. With an explicit `ShortcutsRegistry` (or
-   `env`, `rt-ref`, or runtime keyword), watches the resolved registry via `sg/watch`."
-  ([]
-   (when-not rt/*env*
-     (throw (ex-info "shortcuts/entries with no args can only be used in component bind" {})))
-   (sg/watch (resolve-registry! rt/*env*)))
-  ([target]
-   (sg/watch (resolve-registry! target))))
+   Resolves the `ShortcutsRegistry` from `rt-ref` in component `env` (installed by
+   `shortcuts/init!`) and watches it via `sg/watch`."
+  []
+  (when-not rt/*env*
+    (throw (ex-info "shortcuts/entries can only be used in component bind" {})))
+  (sg/watch (resolve-registry! rt/*env*)))
+
+(defn scope!
+  "Reactive hook helper for `(hook (shortcuts/scope! :editor editing?))` inside a `defc`.
+   Activates `scope-name` on the runtime's `ShortcutsRegistry` while `active?` is truthy
+   (ref-counted across mounted components) and releases it when `active?` turns falsy or
+   the component unmounts."
+  [scope-name active?]
+  (let [ref (rt/claim-slot! ::scope)
+        ^ShortcutsRegistry reg (resolve-registry! rt/*env*)
+        next-scope (when active? scope-name)
+        prev @ref]
+    (comp/set-cleanup! ref
+      (fn [{:keys [^ShortcutsRegistry reg scope]}]
+        (when (and reg (some? scope))
+          (.release-scope! reg scope))))
+    (when (or (not (identical? (:reg prev) reg))
+              (not= (:scope prev) next-scope))
+      (when (and (:reg prev) (some? (:scope prev)))
+        (.release-scope! ^ShortcutsRegistry (:reg prev) (:scope prev)))
+      (when (some? next-scope)
+        (.acquire-scope! reg next-scope))
+      (reset! ref {:reg reg :scope next-scope}))
+    (boolean active?)))
 
 (defn- make-handler [target handler]
   (cond
@@ -500,8 +566,8 @@
           (fn [dom-ev]
             (gp/handle-event! ev-target ev-map dom-ev target)))
 
-        (or (rt/ref? target) (keyword? target) (and (map? target) (::sg/runtime-ref target)))
-        (let [rt-ref (sg/get-runtime (if (map? target) (::sg/runtime-ref target) target))]
+        (rt/find-rt-ref target)
+        (let [rt-ref (rt/find-rt-ref target)]
           (fn [_dom-ev]
             (sg/run-tx! rt-ref ev-map)))
 
@@ -514,20 +580,16 @@
              {:handler handler}))))
 
 (defn register-shortcut!
-  "Registers a shortcut on `global-shortcuts` or a `target` (`ShortcutsRegistry`, `env`, `rt-ref`,
-   or runtime keyword). `handler` may be `(fn [dom-ev])`, an event keyword, an event map, or a `deftx`.
+  "Registers a shortcut on `target` (`env`, `fx-env`, `rt-ref`, or runtime keyword).
+   `handler` may be `(fn [dom-ev])`, an event keyword, an event map, or a `deftx`.
    Options:
-     :scope          - named scope keyword/string (runs only while active via `set-scope!`)
+     :scope          - named scope keyword/string (runs only while active via `set-scope!` / `scope!`)
      :when           - optional (fn [] bool) predicate
      :layer          - optional element or (fn [] el) tying the shortcut to an overlay layer
      :allow-in-input - :modifier (default), true, or false
      :repeat?        - allow key-repeat firing (default false)
      :description    - optional human description for help/palette lists"
-  ([keys handler] (register-shortcut! global-shortcuts keys handler nil))
-  ([a b c]
-   (if (or (string? a) (fn? a))
-     (register-shortcut! global-shortcuts a b c)
-     (register-shortcut! a b c nil)))
+  ([target keys handler] (register-shortcut! target keys handler nil))
   ([target keys handler opts]
    (let [^ShortcutsRegistry reg (resolve-registry! target)]
      (.register! reg keys (make-handler target handler) opts))))
@@ -541,7 +603,7 @@
 (deftype ShortcutRefInit [specs]
   gp/IRefInit
   (-ref-init [_ env]
-    (let [^ShortcutsRegistry reg (or (get-registry env) global-shortcuts)
+    (let [^ShortcutsRegistry reg (resolve-registry! env)
           unsubs (mapv (fn [[ks handler opts]]
                          (.register! reg ks (make-handler env handler) opts))
                        specs)]
@@ -549,8 +611,8 @@
 
 (defn use
   "Returns a Shadow-Grove ref initializer for component-scoped shortcuts cleaned up on unmount.
-   Resolves the registry from `rt-ref` via `env` (installed by `shortcuts/init!`), falling back to
-   `global-shortcuts`. Handlers may be fns `(fn [dom-ev])`, event keywords, event maps, or `deftx` calls.
+   Resolves the registry from `rt-ref` via `env` (installed by `shortcuts/init!`).
+   Handlers may be fns `(fn [dom-ev])`, event keywords, event maps, or `deftx` calls.
    Forms:
      (ref _ (shortcuts/use \"mod+k\" ::open-palette! {:description \"Open palette\"}))
      (ref _ (shortcuts/use [[\"mod+k\" ::open-palette!] [\"esc\" ::close!]]))"
@@ -562,23 +624,26 @@
    (ShortcutRefInit. [[keys handler opts]])))
 
 (defn list-shortcuts
-  ([] (.list-shortcuts global-shortcuts))
-  ([target]
-   (let [^ShortcutsRegistry reg (resolve-registry! target)]
-     (.list-shortcuts reg))))
+  [target]
+  (let [^ShortcutsRegistry reg (resolve-registry! target)]
+    (.list-shortcuts reg)))
 
 (defn set-scope!
-  ([scope-name active?] (.set-scope! global-shortcuts scope-name active?))
-  ([target scope-name active?]
-   (let [^ShortcutsRegistry reg (resolve-registry! target)]
-     (.set-scope! reg scope-name active?))))
+  "Activates or deactivates `scope-name` on the resolved registry, or queues `::fx` and returns
+   `tx-env` when given a `tx-env`."
+  [target scope-name active?]
+  (if (rt/tx-env? target)
+    (sg/queue-fx target ::fx [:set-scope scope-name (boolean active?)])
+    (let [^ShortcutsRegistry reg (resolve-registry! target)]
+      (.set-scope! reg scope-name active?))))
 
 (defn scope-active?
-  ([scope-name] (.scope-active? global-shortcuts scope-name))
-  ([target scope-name]
-   (let [^ShortcutsRegistry reg (resolve-registry! target)]
-     (.scope-active? reg scope-name))))
+  [target scope-name]
+  (let [^ShortcutsRegistry reg (resolve-registry! target)]
+    (.scope-active? reg scope-name)))
 
 (defn destroy-shortcuts! [target]
   (let [^ShortcutsRegistry reg (resolve-registry! target)]
-    (.destroy! reg)))
+    (.destroy! reg)
+    (when-let [rt-ref (rt/find-rt-ref target)]
+      (swap! rt-ref dissoc ::registry))))
