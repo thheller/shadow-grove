@@ -88,7 +88,7 @@ Extract the `ns` docstrings of the primitives you need in one batch command (see
 | `combobox` | `primitive` | `:root`, `:label`, `:input`, `:trigger`, `:content` (`ui/when-present` unless `:inline?`), `:list`, `:item` (prop: `:value`), `:create`, `:empty`, `:clear`, `:arrow` | `::combobox/value-change`, `::combobox/query-change`, `::combobox/open-change`, `::combobox/value-commit`, `::combobox/create`, `::combobox/dismiss-attempt` |
 | `autocomplete` | `primitive` | `:root`, `:label`, `:input`, `:trigger`, `:clear`, `:content` (`ui/when-present` unless `:inline?`), `:list`, `:item` (prop: `:value`), `:empty`, `:arrow` | `::autocomplete/value-change`, `::autocomplete/open-change`, `::autocomplete/value-commit`, `::autocomplete/submit`, `::autocomplete/dismiss-attempt` |
 | `field` | `primitive`, `fieldset-primitive` | Field: `:root`, `:label`, `:control`, `:description`, `:error`. Fieldset: `:set`, `:legend`, `:description` | — |
-| `toast` | `create-toast-manager`, `add!`, `dismiss!`, `clear!`, `pause-all!`, `resume-all!`, `viewport-primitive` | `:viewport`, `:item` (prop: `:id`), `:close` (prop: `:id`) | `::toast/dismiss` |
+| `toast` | `init!`, `items`, `get-manager`, `create-toast-manager`, `add!`, `dismiss!`, `clear!`, `pause-all!`, `resume-all!`, `viewport-primitive` | `:viewport`, `:item` (prop: `:id`), `:close` (prop: `:id`, auto-dismisses unless canceled) | `::toast/dismiss` |
 
 ---
 

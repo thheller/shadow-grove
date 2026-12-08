@@ -28,8 +28,6 @@
 
 (defonce app (sg/get-runtime :app))
 
-(declare toast-mgr)
-
 ;; shared modal backdrop used by dialogs, alert dialogs, and drawers
 (def $backdrop
   (css :fixed :inset-0
@@ -301,7 +299,11 @@
   [tx-env _ _]
   (-> tx-env
       (assoc-in [:ui :env] :dev)
-      (assoc-in [:ui :pinned] [])))
+      (assoc-in [:ui :pinned] [])
+      (toast/add!
+        {:title "Settings reset"
+         :description "Environment restored to Development."
+         :tone :success})))
 
 (defc ui-dialog-demo []
   (ref settings-dlg (ui/use dialog/primitive))
@@ -324,9 +326,9 @@
     (c/log! "select value-change" {:value value :reason reason})
     (sg/run-tx ev-env (set-env! value)))
 
-  (event ::send-modal-toast! [_ _ _]
+  (event ::send-modal-toast! [ev-env _ _]
     (c/log! "modal toast sent" {:active-layers (count (layers/active-layers))})
-    (toast/add! toast-mgr
+    (toast/add! ev-env
       {:title "Notification above modal"
        :description "Persistent Top Layer stays visible and interactive."
        :tone :info}))
@@ -334,11 +336,7 @@
   (event ::confirm-reset! [ev-env _ _]
     (c/log! "settings reset confirmed")
     (sg/run-tx ev-env (reset-settings!))
-    (ui/close! reset-alert)
-    (toast/add! toast-mgr
-      {:title "Settings reset"
-       :description "Environment restored to Development."
-       :tone :success}))
+    (ui/close! reset-alert))
 
   (render
     (<< [:div {:class c/$row}
@@ -585,16 +583,23 @@
 
 ;; ## persistent top-layer toasts
 ;;
-;; `toast/create-toast-manager` implements `IDeref` and `IWatchable`, so components read
-;; the active queue directly with `sg/watch`. `toast/viewport-primitive` calls
-;; `layers/bind-persistent-layer!` to keep the viewport in `:popover-open` Top Layer
-;; state, pause auto-dismiss timers on hover/focus/hidden tab, and re-promote itself
-;; above newly opened modals.
+;; `(toast/init! app {:limit 4 :default-duration 4500})` attaches a `ToastManager` to the
+;; runtime, puts it in root `env` via `::sg/env-init`, and registers the `::toast/fx`
+;; effect handler. That avoids globals and lets components, `deftx` handlers
+;; (`reset-settings!` above), and the viewport all share one queue cleanly:
 ;;
-;; Urgent tones (`:danger` / `:error`) receive `role="alert"` and
-;; `aria-live="assertive"`; informational and success tones use `role="status"` and
-;; `aria-live="polite"`. The viewport is rendered once beside `(c/page ...)` in
-;; `ui-root` so notifications stay alive across the whole page.
+;; - `(toast/add! tx-env ...)` queues an fx in `deftx`; `(toast/add! ev-env ...)` runs immediately.
+;; - `(toast/items)` watches the root `env` manager via `sg/env-watch`.
+;; - `(ui/use toast/viewport-primitive)` resolves the manager from `env`, syncs `:items`
+;;   through `(ui/sync! vp)`, and auto-dismisses on `:close` unless `(ui/cancel! ctrl)`
+;;   cancels the `::toast/dismiss` event.
+;;
+;; `toast/viewport-primitive` calls `layers/bind-persistent-layer!` to keep the viewport in
+;; `:popover-open` Top Layer state, pause auto-dismiss timers on hover/focus/hidden tab,
+;; and re-promote itself above newly opened modals. Urgent tones (`:danger` / `:error`)
+;; receive `role="alert"` and `aria-live="assertive"`; informational and success tones use
+;; `role="status"` and `aria-live="polite"`. The viewport is rendered once beside
+;; `(c/page ...)` in `ui-root` so notifications stay alive across the whole page.
 
 (def $toast-viewport
   (css :fixed :flex :flex-col :gap-2
@@ -611,23 +616,19 @@
     ["&[data-tone='danger']" {:border-color "#fca5a5"
                               :background "#fef2f2"}]))
 
-(defonce toast-mgr
-  (toast/create-toast-manager {:limit 4 :default-duration 4500}))
-
 (defc ui-toast-viewport []
-  (ref vp (ui/use toast/viewport-primitive {:manager toast-mgr}))
+  (ref vp (ui/use toast/viewport-primitive))
 
   (event ::toast/dismiss [_ {:keys [id]} _]
-    (c/log! "toast dismissed" id)
-    (toast/dismiss! toast-mgr id))
+    (c/log! "toast dismissed" id))
 
-  (bind toasts (sg/watch toast-mgr))
+  (bind {:keys [items]} (ui/sync! vp))
 
   (render
     (<< [:div {:class $toast-viewport
                :data-test "toast-viewport"
                :ui/part [vp :viewport]}
-         (sg/each toasts :id [{:keys [id title description tone]}]
+         (sg/each items :id [{:keys [id title description tone]}]
            (<< [:div {:class $toast-card
                       :data-test "toast-card"
                       :ui/part [vp :item {:id id :tone tone}]}
@@ -641,15 +642,15 @@
                  "✕"]]))])))
 
 (defc ui-toast-demo []
-  (bind toasts (sg/watch toast-mgr))
+  (bind toasts (toast/items))
 
-  (event ::add-toast! [_ {:keys [title description tone]} _]
-    (let [tid (toast/add! toast-mgr {:title title :description description :tone tone})]
+  (event ::add-toast! [ev-env {:keys [title description tone]} _]
+    (let [tid (toast/add! ev-env {:title title :description description :tone tone})]
       (c/log! "toast added" {:id tid :tone tone})))
 
-  (event ::clear-toasts! [_ _ _]
+  (event ::clear-toasts! [ev-env _ _]
     (c/log! "toasts cleared")
-    (toast/clear! toast-mgr))
+    (toast/clear! ev-env))
 
   (render
     (<< [:div {:class c/$row}
@@ -704,6 +705,7 @@
         (ui-toast-viewport))))
 
 (defn init []
+  (toast/init! app {:limit 4 :default-duration 4500})
   (sg/add-kv-table app :ui {}
     {:dialog-open? false
      :env :staging

@@ -85,7 +85,7 @@ Headless Primitives (shadow.grove.ui.primitives.*)
 ├── combobox                   Searchable Combobox (popup or :inline? true, :filter, :auto-highlight?, :create)
 ├── autocomplete               Free-text Autocomplete (:inline-complete?, :open-on-focus?, :submit-on-select?)
 ├── field                      Form Field (primitive: label/control/description/error + bindFoundControl) & Fieldset (fieldset-primitive)
-└── toast                      Persistent Top-Layer Toast manager + viewport-primitive (stays above modals)
+└── toast                      Persistent Top-Layer Toast (`toast/init!` root env + `deftx` fx, `viewport-primitive`)
 ```
 
 ---
@@ -332,7 +332,7 @@ Every slot function receives `part`:
 | `slider/slider.ts` | `slider` | `primitive` |
 | `switch/switch.ts` | `switch` | `primitive` |
 | `tabs/tabs.ts` | `tabs` | `primitive` |
-| `toast/toast.ts` | `toast` | `create-toast-manager`, `add!`, `dismiss!`, `clear!`, `pause-all!`, `resume-all!`, `viewport-primitive` |
+| `toast/toast.ts` | `toast` | `init!`, `items`, `get-manager`, `create-toast-manager`, `add!`, `dismiss!`, `clear!`, `pause-all!`, `resume-all!`, `viewport-primitive` |
 | `toggle/toggle.ts`, `toggle/toggle-group.ts` | `toggle` | `primitive`, `group-primitive` |
 | `toolbar/toolbar.ts` | `toolbar` | `primitive`, `focus!` |
 

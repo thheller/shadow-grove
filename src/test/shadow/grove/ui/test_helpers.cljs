@@ -10,12 +10,15 @@
   (js/Promise. (fn [resolve] (js/setTimeout resolve ms))))
 
 (defn mount-test!
-  ([component-init] (mount-test! nil component-init))
-  ([init-kv component-init]
+  ([component-init] (mount-test! nil nil component-init))
+  ([init-kv component-init] (mount-test! init-kv nil component-init))
+  ([init-kv init-rt! component-init]
    (let [rt-id (keyword "shadow.grove.ui.test-helpers" (str "rt-" (vswap! rt-seq inc)))
          rt-ref (sg/get-runtime rt-id)
          _ (doseq [[table-k init-map] init-kv]
              (sg/add-kv-table rt-ref table-k {} init-map))
+         _ (when init-rt!
+             (init-rt! rt-ref))
          host (js/document.createElement "div")]
      (js/document.body.appendChild host)
      (sg/render rt-ref host component-init)

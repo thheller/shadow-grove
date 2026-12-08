@@ -3,6 +3,7 @@
    (no browser DOM globals required; runs in both Node `:node-test` and Chromium `:test`)."
   (:require
     [cljs.test :refer (deftest is testing)]
+    [shadow.grove :as sg]
     [shadow.grove.ui.primitives.autocomplete :as autocomplete]
     [shadow.grove.ui.primitives.button :as button]
     [shadow.grove.ui.primitives.checkbox :as checkbox]
@@ -10,6 +11,7 @@
     [shadow.grove.ui.primitives.field :as field]
     [shadow.grove.ui.primitives.listbox :as listbox]
     [shadow.grove.ui.primitives.radio :as radio]
+    [shadow.grove.ui.primitives.toast :as toast]
     [shadow.grove.ui.primitives.toggle :as toggle]
     [shadow.grove.ui.primitives.toolbar :as toolbar]
     [shadow.grove.ui.protocols :as p]
@@ -331,3 +333,68 @@
         (is (nil? (:disabled dis-attrs)))
         (is (true? (:disabled skip-attrs))))
       (store/destroy-instance! tb))))
+
+(deftest toast-init-and-tx-fx-test
+  (testing "pure tx-env queues ::toast/fx without side effects and threads tx-env"
+    (let [tx-env {::sg/fx []}
+          out (-> tx-env
+                  (toast/add! {:id "t1" :title "Hello"})
+                  (toast/pause-all!)
+                  (toast/resume-all!)
+                  (toast/dismiss! "t1")
+                  (toast/clear!))]
+      (is (= [[::toast/fx [:add {:id "t1" :title "Hello"}]]
+              [::toast/fx [:pause-all]]
+              [::toast/fx [:resume-all]]
+              [::toast/fx [:dismiss "t1"]]
+              [::toast/fx [:clear]]]
+             (::sg/fx out)))))
+
+  (testing "toast/init! configures rt-ref, ::sg/env-init, fx-env execution, and hot-reload reuse"
+    (let [rt-ref (sg/get-runtime ::toast-unit-test-rt)
+          _ (is (nil? (toast/get-manager rt-ref)))
+          _ (is (thrown? js/Error (toast/add! rt-ref {:title "Missing"})))
+          res (toast/init! rt-ref {:limit 2 :default-duration 5000})
+          mgr (toast/get-manager rt-ref)
+          env-init-fns (::sg/env-init @rt-ref)
+          root-env (reduce (fn [e f] (f e)) {::sg/runtime-ref rt-ref} env-init-fns)]
+      (is (identical? rt-ref res))
+      (is (some? mgr))
+      (is (identical? mgr (toast/get-manager root-env)))
+      (is (identical? mgr (toast/get-manager ::toast-unit-test-rt)))
+      (is (= 1 (count env-init-fns)))
+
+      ;; Direct ops work with rt-ref, root-env, and fx-env (map with :transact!)
+      (is (= "a" (toast/add! root-env {:id "a" :title "Alpha"})))
+      (let [fx-env {::sg/fx [] :transact! (fn [_]) ::sg/runtime-ref rt-ref}]
+        (is (= "b" (toast/add! fx-env {:id "b" :title "Beta"})))
+        (is (= [] (::sg/fx fx-env)) "fx-env executes immediately rather than queueing ::sg/fx"))
+      (is (= ["a" "b"] (mapv :id @mgr)))
+
+      ;; Repeated toast/init! updates config in place without replacing manager or stacking env-init
+      (toast/init! rt-ref {:limit 4 :default-duration 3000})
+      (is (identical? mgr (toast/get-manager rt-ref)))
+      (is (= 1 (count (::sg/env-init @rt-ref))))
+      (is (= ["a" "b"] (mapv :id @mgr)))
+      (toast/add! rt-ref {:id "c" :title "Gamma"})
+      (toast/add! rt-ref {:id "d" :title "Delta"})
+      (is (= ["a" "b" "c" "d"] (mapv :id @mgr)) "configured :limit 4 applied in place")
+
+      ;; Missing key in env throws
+      (is (thrown? js/Error (toast/clear! {})))
+      (toast/clear! rt-ref)
+      (is (empty? @mgr))))
+
+  (testing "viewport-primitive mirrors manager from :env into :items and cleans up watch on destroy"
+    (let [mgr (toast/create-toast-manager {:limit 3 :default-duration 5000})
+          _ (toast/add! mgr {:id "pre" :title "Pre-existing"})
+          inst (store/create-instance toast/viewport-primitive {} {:env {::toast/manager mgr}})]
+      (is (= ["pre"] (mapv :id (:items @(:store inst)))))
+      (toast/add! mgr {:id "post" :title "Post"})
+      (is (= ["pre" "post"] (mapv :id (:items @(:store inst)))))
+      (store/destroy-instance! inst)
+      (toast/clear! mgr)
+      (toast/add! mgr {:id "after-destroy" :title "Ignored"})
+      (is (= ["pre" "post"] (mapv :id (:items @(:store inst))))
+          "destroyed viewport stops watching manager")
+      (toast/clear! mgr))))

@@ -2,7 +2,7 @@
   "Browser integration tests for Dialog, Alert Dialog, Drawer, Popover, Tooltip, Toast, and Top-Layer stacking."
   (:require
     [cljs.test :as t :refer (deftest is)]
-    [shadow.grove :as sg :refer (defc <<)]
+    [shadow.grove :as sg :refer (defc deftx <<)]
     [shadow.grove.ui.test-helpers :refer (wait-ms mount-test! run-steps! dispatch-key! dispatch-focus-event! dispatch-pointer!)]
     [shadow.grove.ui :as ui]
     [shadow.grove.ui.behavior.layers :as layers]
@@ -555,3 +555,138 @@
 
          (fn []
            (is (empty? @mgr) "toast auto-dismissed after preserved remaining duration elapsed"))]))))
+
+(deftx add-tx-toast! [tid title]
+  [tx-env _ _]
+  (toast/add! tx-env {:id tid :title title :tone :success :duration 5000}))
+
+(defc ui-toast-env-viewport [dismissed-log veto-id]
+  (ref vp (ui/use toast/viewport-primitive))
+  (bind {:keys [items]} (ui/sync! vp))
+
+  (event ::toast/dismiss [_ {:keys [id reason source]} ctrl]
+    (swap! dismissed-log conj {:id id :reason reason :source source})
+    (when (= id @veto-id)
+      (ui/cancel! ctrl)))
+
+  (render
+    (<< [:div
+         [:button {:data-test "env-outside-focus"} "Outside"]
+         [:div {:data-test "env-toast-vp" :ui/part [vp :viewport]}
+          (sg/each items :id [{:keys [id title tone]}]
+            (<< [:div {:data-test (str "env-toast-" id)
+                       :ui/part [vp :item {:id id :tone tone}]}
+                 [:span title]
+                 [:button {:data-test (str "env-toast-btn-" id)} "Focus"]
+                 [:button {:data-test (str "env-toast-close-" id)
+                           :ui/part [vp :close {:id id}]}
+                  "×"]]))]])))
+
+(defc ui-toast-env-controls []
+  (bind toasts (toast/items))
+
+  (event ::trigger-env-toast! [ev-env _ _]
+    (toast/add! ev-env {:id "env-1" :title "From env" :duration 700}))
+
+  (event ::trigger-tx-toast! [ev-env _ _]
+    (sg/run-tx ev-env (add-tx-toast! "tx-1" "From deftx")))
+
+  (render
+    (<< [:div
+         [:button {:data-test "trigger-env-toast" :on-click ::trigger-env-toast!} "Env Toast"]
+         [:button {:data-test "trigger-tx-toast" :on-click ::trigger-tx-toast!} "Tx Toast"]
+         [:span {:data-test "env-toast-count"} (str (count toasts))]])))
+
+(defc ui-toast-env-harness [dismissed-log veto-id]
+  (render
+    (<< [:div
+         (ui-toast-env-controls)
+         (ui-toast-env-viewport dismissed-log veto-id)])))
+
+(deftest toast-env-init-deftx-and-cancelable-dismiss-test
+  (let [dismissed-log (atom [])
+        veto-id (atom nil)
+        {:keys [rt-ref q unmount!]}
+        (mount-test! nil
+          #(toast/init! % {:limit 3 :default-duration 5000})
+          (ui-toast-env-harness dismissed-log veto-id))]
+    (t/async done
+      (run-steps! done
+        (fn []
+          (toast/clear! rt-ref)
+          (unmount!))
+        [(fn []
+           ;; 1. Add toast via component ev-env
+           (.click (q "[data-test='trigger-env-toast']"))
+           (wait-ms 40))
+
+         (fn []
+           (is (some? (q "[data-test='env-toast-env-1']"))
+               "zero-config viewport rendered toast added via ev-env")
+           (is (= "1" (.-textContent (q "[data-test='env-toast-count']")))
+               "(toast/items) in sibling component updated count to 1")
+           ;; 2. Add toast via deftx (queued ::toast/fx)
+           (.click (q "[data-test='trigger-tx-toast']"))
+           (wait-ms 50))
+
+         (fn []
+           (is (some? (q "[data-test='env-toast-tx-1']"))
+               "deftx (toast/add! tx-env ...) rendered toast via ::toast/fx")
+           (is (= "2" (.-textContent (q "[data-test='env-toast-count']")))
+               "(toast/items) updated count to 2")
+           ;; 3. Focus inside zero-config viewport pauses env-resolved manager
+           (let [^js vp (q "[data-test='env-toast-vp']")
+                 ^js inner-btn (q "[data-test='env-toast-btn-env-1']")]
+             (dispatch-focus-event! inner-btn "focusin" nil)
+             (is (.hasAttribute vp "data-paused") "focusin pauses env-resolved viewport")
+             (let [rem-paused (toast/remaining-ms rt-ref "env-1")]
+               (is (and (number? rem-paused) (< rem-paused 700))
+                   "remaining-ms via rt-ref reflects paused state")
+               ;; Resume on focusout outside viewport
+               (dispatch-focus-event! vp "focusout" (q "[data-test='env-outside-focus']"))
+               (is (not (.hasAttribute vp "data-paused")) "focusout resumes env-resolved viewport")))
+           (wait-ms 30))
+
+         (fn []
+           ;; 4. Clicking :close auto-dismisses without manual dismiss! in event handler
+           (.click (q "[data-test='env-toast-close-env-1']"))
+           (wait-ms 40))
+
+         (fn []
+           (is (nil? (q "[data-test='env-toast-env-1']"))
+               ":close button auto-dismissed env-1 from manager")
+           (is (= "1" (.-textContent (q "[data-test='env-toast-count']"))))
+           (let [[ev] @dismissed-log]
+             (is (= 1 (count @dismissed-log)))
+             (is (= "env-1" (:id ev)))
+             (is (= :press (:reason ev)))
+             (is (contains? #{:virtual :keyboard :mouse} (:source ev))))
+           ;; 5. Calling (ui/cancel! ctrl) inside ::toast/dismiss vetoes auto-dismiss
+           (reset! veto-id "tx-1")
+           (.click (q "[data-test='env-toast-close-tx-1']"))
+           (wait-ms 40))
+
+         (fn []
+           (is (some? (q "[data-test='env-toast-tx-1']"))
+               "(ui/cancel! ctrl) prevented :close from dismissing tx-1")
+           ;; 6. Clearing veto lets :close dismiss tx-1
+           (reset! veto-id nil)
+           (.click (q "[data-test='env-toast-close-tx-1']"))
+           (wait-ms 40))
+
+         (fn []
+           (is (nil? (q "[data-test='env-toast-tx-1']"))
+               ":close dismissed tx-1 once veto cleared")
+           (is (= "0" (.-textContent (q "[data-test='env-toast-count']"))))
+           ;; 7. toast/clear! via rt-ref clears active toasts
+           (.click (q "[data-test='trigger-tx-toast']"))
+           (wait-ms 50))
+
+         (fn []
+           (is (some? (q "[data-test='env-toast-tx-1']")))
+           (toast/clear! rt-ref)
+           (wait-ms 40))
+
+         (fn []
+           (is (nil? (q "[data-test='env-toast-tx-1']")) "toast/clear! on rt-ref cleared viewport")
+           (is (= "0" (.-textContent (q "[data-test='env-toast-count']")))))]))))
