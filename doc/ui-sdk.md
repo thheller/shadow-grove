@@ -254,7 +254,7 @@ When extending reusable slot definitions (such as `popup/popup-trigger-slot` or 
 | `:role` | `string` or `(fn [state part] role-str)` | WAI-ARIA role (sets `role` attr and enables contract checking). Dynamic fns must also set `:roles [...]`. |
 | `:focus` | `:roving \| :tab-stop \| :active-descendant \| :native \| {:none "why"}` | Required by `roles.cljs` for focusable ARIA roles. |
 | `:keys` | `[:ArrowDown ...] \| {:none "why"}` | Required by `roles.cljs` for keyed ARIA roles (must pair with `:on {:keydown ...}` unless exempt). |
-| `:selects` | `{state-key (fn [part] [watched-vals])}` or `{state-key {:values fn :moved fn}}` | **O(1) subscription filter**: part only updates when `state-key` transitions into/out of `watched-vals` (empty `[]` skips key), or when custom `:moved` returns keys intersecting `:values` (used by `focus/by-cell` and `selection/by-cell-range`). |
+| `:selects` | `{state-key (fn [part] [watched-vals])}` or `{state-key {:values fn :moved fn}}` | **O(1) subscription filter**: part only updates when `state-key` transitions into/out of `watched-vals` (empty `[]` skips key), or when custom `:moved` returns keys intersecting `:values` (use `store/by-value` for composite vector/map scalar keys like `[:button :save]`, or `focus/by-cell` / `selection/by-cell-range`). |
 | `:present` | `(fn [state part] bool)` | Controls `ui/when-present` mounting (keep true while exit animations run!). |
 | `:state` | `(fn [state part] map)` | Derived slot state passed to `(ui/when-present ... (fn [slot-state] ...))`. |
 | `:attrs` | `(fn [state part] attr-map)` | Pure HTML/ARIA/data attributes + optional `:style {:--var "..."}`. Re-run on non-live store changes. |

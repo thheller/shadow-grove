@@ -78,11 +78,18 @@
            (wait-ms 80))
 
          (fn []
-           (is (some? (q "[data-test='dlg-content']")) "Dialog mounted")
-           (is (= "dialog" (.getAttribute (q "[data-test='dlg-content']") "role")))
-           ;; Open 100-item Combobox inside Dialog
-           (.click (q "[data-test='combo-trig']"))
-           (wait-ms 80))
+           (let [^js dlg-el (q "[data-test='dlg-content']")
+                 ^js open-dlg-btn (q "[data-test='open-dlg']")
+                 ^js toast-vp (q "[data-test='toast-vp']")]
+             (is (some? dlg-el) "Dialog mounted")
+             (is (= "dialog" (.getAttribute dlg-el "role")))
+             (is (some? (.closest open-dlg-btn "[inert]"))
+                 "non-portaled modal dialog marks background siblings inert along ancestor chain")
+             (is (nil? (.closest dlg-el "[inert]")) "modal dialog itself is not inert")
+             (is (nil? (.closest toast-vp "[inert]")) "persistent toast viewport is spared from inert")
+             ;; Open 100-item Combobox inside Dialog
+             (.click (q "[data-test='combo-trig']"))
+             (wait-ms 80)))
 
          (fn []
            (let [^js inp (q "[data-test='combo-inp']")
@@ -111,10 +118,20 @@
 
          (fn []
            (let [^js alert-el (q "[data-test='alert-content']")
+                 ^js open-alert-btn (q "[data-test='open-alert']")
+                 ^js open-dlg-btn (q "[data-test='open-dlg']")
                  ^js toast-vp (q "[data-test='toast-vp']")]
              (is (some? alert-el) "Nested Alert Dialog mounted")
              (is (= "alertdialog" (.getAttribute alert-el "role")))
              (is (= 2 (count (layers/active-layers))) "2 active modal layers")
+             (is (some? (.closest open-alert-btn "[inert]"))
+                 "nested modal marks outer dialog controls inert")
+             (is (some? (.closest open-dlg-btn "[inert]"))
+                 "page background stays inert under nested modal")
+             (is (nil? (.closest alert-el "[inert]"))
+                 "innermost modal stays non-inert")
+             (is (nil? (.closest toast-vp "[inert]"))
+                 "persistent toast viewport stays non-inert under nested modals")
              (is (or (not (fn? (.-matches toast-vp)))
                      (.matches toast-vp ":popover-open"))
                  "Persistent toast viewport remains in Top Layer above nested alert dialog")
@@ -123,14 +140,27 @@
              (wait-ms 80)))
 
          (fn []
-           (is (nil? (q "[data-test='alert-content']")) "Alert Dialog closed")
-           (is (some? (q "[data-test='dlg-content']")) "Parent Dialog still open")
-           ;; Escape #2 closes Dialog
-           (dispatch-key! js/document "Escape")
-           (wait-ms 80))
+           (let [^js open-alert-btn (q "[data-test='open-alert']")
+                 ^js open-dlg-btn (q "[data-test='open-dlg']")]
+             (is (nil? (q "[data-test='alert-content']")) "Alert Dialog closed")
+             (is (some? (q "[data-test='dlg-content']")) "Parent Dialog still open")
+             (is (nil? (.closest open-alert-btn "[inert]"))
+                 "outer dialog controls un-inerted when nested alert closes")
+             (is (identical? open-alert-btn (dom/active-element))
+                 "closing nested modal clears inert before returning focus to trigger")
+             (is (some? (.closest open-dlg-btn "[inert]"))
+                 "page background remains inert while parent dialog is still open (ref-counted)")
+             ;; Escape #2 closes Dialog
+             (dispatch-key! js/document "Escape")
+             (wait-ms 80)))
 
          (fn []
-           (is (zero? (count (layers/active-layers))) "0 active layers after closing all dialogs"))]))))
+           (let [^js open-dlg-btn (q "[data-test='open-dlg']")]
+             (is (zero? (count (layers/active-layers))) "0 active layers after closing all dialogs")
+             (is (nil? (.closest open-dlg-btn "[inert]"))
+                 "page background inert released after closing outer dialog")
+             (is (identical? open-dlg-btn (dom/active-element))
+                 "closing outer modal clears inert before returning focus to trigger")))]))))
 
 (defc ui-virtual-anchor-popover-harness [ctrl-ref]
   (ref pop (ui/use popover/primitive {:anchor {:x 120 :y 80 :width 40 :height 20}}))

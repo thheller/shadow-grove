@@ -51,11 +51,13 @@
         (.-host node) (recur (.-host node))
         :else false))))
 
-(defn el-visible? [^js el]
+(defn el-rendered?
+  "Returns true when `el` is connected and visually rendered (not `display:none`,
+   `visibility:hidden`, or `[hidden]`), regardless of `[inert]`."
+  [^js el]
   (boolean
     (and el
          (.-isConnected el)
-         (nil? (.closest el "[inert]"))
          (if (fn? (.-checkVisibility el))
            (.checkVisibility el #js {:visibilityProperty true})
            (and (nil? (.closest el "[hidden]"))
@@ -65,6 +67,11 @@
                          (not= "hidden" (.-visibility cs))
                          (not= "collapse" (.-visibility cs))))
                   true))))))
+
+(defn el-visible? [^js el]
+  (boolean
+    (and (el-rendered? el)
+         (nil? (.closest el "[inert]")))))
 
 (defn el-usable? [^js el]
   (boolean

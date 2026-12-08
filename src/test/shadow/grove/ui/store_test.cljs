@@ -290,4 +290,22 @@
       (reset! hits [])
       (store/store-set! st {:range {:anchor {:row 0 :col 0} :end {:row 0 :col 1}}})
       (is (= #{[:rng 0 0] [:rng 0 1]} (set @hits)))
-      (doseq [u [u1 u2 u3 u4 u5 u6]] (u)))))
+      (doseq [u [u1 u2 u3 u4 u5 u6]] (u))))
+
+  (testing "store/by-value notifies composite vector/map keys atomically without unpacking elements"
+    (let [st (store/make-store {:stop [:button :help]} #{:stop})
+          hits (atom [])
+          sub (fn [k]
+                (store/store-subscribe st
+                  (fn [_] (swap! hits conj k))
+                  {:stop (assoc (store/by-value nil) :values [k nil])}))
+          u1 (sub [:button :help])
+          u2 (sub [:button :reset])
+          u3 (sub [:button :save])]
+      (store/store-set! st {:stop [:button :reset]})
+      (is (= #{[:button :help] [:button :reset]} (set @hits))
+          "only leaving [:button :help] and entering [:button :reset] are notified")
+      (reset! hits [])
+      (store/store-set! st {:stop [:button :save]})
+      (is (= #{[:button :reset] [:button :save]} (set @hits)))
+      (doseq [u [u1 u2 u3]] (u)))))

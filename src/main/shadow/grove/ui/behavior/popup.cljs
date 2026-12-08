@@ -441,8 +441,8 @@
           (.run-cleanups! this)
           (store/store-set! store {:mounted? false}))
         (do
-          (.return-focus! this el)
           (.run-cleanups! this)
+          (.return-focus! this el)
           (set! stop-exit
             (layers/animate-out-together! [el bd]
               (fn []

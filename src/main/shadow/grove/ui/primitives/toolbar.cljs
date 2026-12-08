@@ -302,7 +302,7 @@
        :roles ["button"]
        :focus :roving
        :press {:none "Author click or composed primitive handles activation; Enter/Space on non-native elements synthesize click."}
-       :selects {:stop (fn [{:keys [slot key]}] [(roving-key-for slot key) nil])
+       :selects {:stop (store/by-value (fn [{:keys [slot key]}] [(roving-key-for slot key) nil]))
                  :elements (fn [{:keys [key]}] [key])}
        :state (fn [state {:keys [props]}]
                 {:disabled? (item-disabled? state props)
@@ -325,7 +325,7 @@
                (.join! ^ToolbarController api part el nil))}
 
       :link
-      {:selects {:stop (fn [{:keys [slot key]}] [(roving-key-for slot key) nil])
+      {:selects {:stop (store/by-value (fn [{:keys [slot key]}] [(roving-key-for slot key) nil]))
                  :elements []
                  :bound? []}
        :state (fn [state {:keys [props]}]
@@ -343,7 +343,7 @@
                (.join! ^ToolbarController api part el nil))}
 
       :input
-      {:selects {:stop (fn [{:keys [slot key]}] [(roving-key-for slot key) nil])
+      {:selects {:stop (store/by-value (fn [{:keys [slot key]}] [(roving-key-for slot key) nil]))
                  :elements []
                  :bound? []}
        :state (fn [state {:keys [props]}]

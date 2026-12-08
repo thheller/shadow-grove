@@ -21,3 +21,8 @@ Larger projects:
 - [shadow-cljs UI](https://github.com/thheller/shadow-cljs/tree/master/src/main/shadow/cljs/ui)
 - [shadow-grove devtools](https://github.com/thheller/shadow-grove/blob/master/src/main/shadow/grove/devtools.cljs)
 - [shadow-stack-mvp](https://github.com/thheller/shadow-stack-mvp) minimum viable project example ([compiled demo](https://code.thheller.com/demos/shadow-stack-mvp/))
+
+## Headless UI Primitives & AI Agents
+
+- **Headless UI SDK (`shadow.grove.ui`)**: Accessible primitives and composable behaviors ported from `@ui-sdk/core` — see [doc/ui-sdk.md](doc/ui-sdk.md).
+- **Agent Skill & `AGENTS.md` Templates**: Copy-pasteable `AGENTS.md` instructions and the packaged [`shadow-grove` skill](.agents/skills/shadow-grove/SKILL.md) are documented in [doc/agents.md](doc/agents.md).

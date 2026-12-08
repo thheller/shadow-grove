@@ -150,6 +150,17 @@
     :else
     #{prev next-v}))
 
+(defn by-value
+  "`:selects` matcher treating a state key's value as a single atomic value (even when it is
+   a composite vector or map key, such as `[:button :save]`) rather than diffing its elements.
+   Use as `:selects {:stop (store/by-value (fn [part] [k nil]))}`."
+  [values-fn]
+  {:values values-fn
+   :moved (fn [prev next-v]
+            (if (= prev next-v)
+              #{}
+              #{prev next-v}))})
+
 (defn changed-keys-for [prev patch]
   (reduce-kv
     (fn [acc k v]

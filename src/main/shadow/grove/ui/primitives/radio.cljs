@@ -158,8 +158,8 @@
       :item
       {:role "radio"
        :focus :roving
-       :selects {:value (fn [{:keys [key]}] [key nil])
-                 :stop (fn [{:keys [key]}] [key nil])}
+       :selects {:value (store/by-value (fn [{:keys [key]}] [key nil]))
+                 :stop (store/by-value (fn [{:keys [key]}] [key nil]))}
        :state (fn [state {:keys [key props]}]
                 {:checked? (= (:value state) key)
                  :disabled? (boolean (or (:disabled? state) (:disabled? props)))
@@ -194,7 +194,7 @@
                (p/-roving-bind (:api part) el part))}
 
       :indicator
-      {:selects {:value (fn [{:keys [key]}] [key])
+      {:selects {:value (store/by-value (fn [{:keys [key]}] [key]))
                  :exiting (fn [{:keys [key]}] [key])}
        :present (fn [state {:keys [key props]}]
                   (boolean (or (:keep-mounted? props)

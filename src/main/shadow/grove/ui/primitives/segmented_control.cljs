@@ -122,8 +122,8 @@
       :item
       {:role "radio"
        :focus :roving
-       :selects {:value (fn [{:keys [key]}] [key])
-                 :stop (fn [{:keys [key]}] [key])}
+       :selects {:value (store/by-value (fn [{:keys [key]}] [key]))
+                 :stop (store/by-value (fn [{:keys [key]}] [key]))}
        :state (fn [state {:keys [key props]}]
                 {:selected? (= (:value state) key)
                  :disabled? (boolean (or (:disabled? state) (:disabled? props)))})

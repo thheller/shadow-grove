@@ -294,52 +294,98 @@
 
 (defonce inert-counts (js/WeakMap.))
 
+(def live-region-selector
+  "[aria-live]:not([aria-live='off']):not([data-slot='carousel-content']),[role='status'],[role='alert'],[role='log'],output")
+
 (defn live-region? [^js el]
   (let [al (.getAttribute el "aria-live")
         role (.getAttribute el "role")]
     (or (contains? #{"polite" "assertive"} al)
-        (contains? #{"alert" "status" "log"} role))))
+        (contains? #{"alert" "status" "log"} role)
+        (= "output" (.-localName el)))))
+
+(defn parent-of [^js node]
+  (when node
+    (let [^js p (.-parentNode node)]
+      (if (and (exists? js/ShadowRoot) (instance? js/ShadowRoot p))
+        (.-host p)
+        p))))
 
 (defn inert-outside!
-  "Marks siblings outside `keep-els` (and persistent layers / live regions) as `inert`,
-   using ref-counting so nested modals release cleanly."
+  "Marks every HTMLElement sibling along the ancestor chain outside `keep-els` (and
+   persistent layers / live regions) as `inert`, using ref-counting so nested modals
+   release cleanly and pre-existing author-owned `inert` attributes are preserved."
   [keep-els]
-  (let [doc js/document
-        body (.-body doc)
-        kept (into (vec (remove nil? keep-els))
-               (filter (fn [^js el] (and el (.-isConnected el))) (:persistent @layer-realm)))
-        ancestors (loop [els kept
-                         acc #{}]
-                    (if-let [^js e (first els)]
-                      (let [chain (loop [^js n e s acc]
-                                    (if (or (nil? n) (identical? n body))
-                                      s
-                                      (recur (.-parentElement n) (conj s n))))]
-                        (recur (next els) chain))
-                      acc))
-        marked (volatile! [])]
+  (let [raw-keep (vec (remove nil? keep-els))
+        ^js doc (or (when-let [^js first-el (first raw-keep)]
+                      (.-ownerDocument first-el))
+                    js/document)
+        ^js body (when doc (.-body doc))
+        live-els (if doc
+                   (let [^js nl (.querySelectorAll doc live-region-selector)
+                         n (.-length nl)]
+                     (loop [i 0 acc (transient [])]
+                       (if (= i n)
+                         (persistent! acc)
+                         (recur (inc i) (conj! acc (aget nl i))))))
+                   [])
+        persistent-els (filterv (fn [^js el] (and el (.-isConnected el)))
+                         (:persistent @layer-realm))
+        all-raw (into [] (distinct) (concat raw-keep live-els persistent-els))
+        targets (filterv (fn [^js el]
+                           (not (some (fn [^js other]
+                                        (and (not (identical? other el))
+                                             (dom/composed-contains? other el)))
+                                  all-raw)))
+                  all-raw)
+        keep-set (js/Set.)
+        seen (js/Set.)
+        marked (volatile! [])
+        released? (volatile! false)]
+    (doseq [^js el targets]
+      (loop [^js node el]
+        (when node
+          (.add keep-set node)
+          (recur (parent-of node)))))
     (when body
-      (loop [^js child (.-firstElementChild body)]
-        (when child
-          (when (and (not (contains? ancestors child))
-                     (not (live-region? child))
-                     (not (some #(dom/composed-contains? child %) kept)))
-            (let [cur (or (.get inert-counts child) 0)]
-              (when (and (zero? cur) (not (.-inert child)))
-                (set! (.-inert child) true)
-                (.set inert-counts child 1)
-                (vswap! marked conj child))
-              (when (pos? cur)
-                (.set inert-counts child (inc cur))
-                (vswap! marked conj child))))
-          (recur (.-nextElementSibling child)))))
+      (doseq [^js el targets]
+        (loop [^js node el]
+          (when (and node (not (identical? node body)))
+            (when-let [^js parent (.-parentNode node)]
+              (when-let [^js children (.-children parent)]
+                (let [n (.-length children)]
+                  (loop [i 0]
+                    (when (< i n)
+                      (let [^js sibling (aget children i)]
+                        (when (and (not (.has keep-set sibling))
+                                   (not (.has seen sibling))
+                                   (instance? js/HTMLElement sibling)
+                                   (not (live-region? sibling)))
+                          (.add seen sibling)
+                          (let [cur (.get inert-counts sibling)]
+                            (cond
+                              (nil? cur)
+                              (when-not (.-inert sibling)
+                                (set! (.-inert sibling) true)
+                                (.set inert-counts sibling 1)
+                                (vswap! marked conj sibling))
+
+                              (pos? cur)
+                              (do
+                                (.set inert-counts sibling (inc cur))
+                                (vswap! marked conj sibling))))))
+                      (recur (inc i)))))))
+            (recur (parent-of node))))))
     (fn []
-      (doseq [^js child @marked]
-        (let [cur (or (.get inert-counts child) 0)]
-          (if (<= cur 1)
-            (do (.delete inert-counts child)
-                (set! (.-inert child) false))
-            (.set inert-counts child (dec cur))))))))
+      (when-not @released?
+        (vreset! released? true)
+        (doseq [^js el @marked]
+          (let [cur (.get inert-counts el)]
+            (when (some? cur)
+              (if (<= cur 1)
+                (do (.delete inert-counts el)
+                    (set! (.-inert el) false))
+                (.set inert-counts el (dec cur))))))))))
 
 (defonce scroll-lock-state (atom {:count 0 :prev-overflow nil :prev-padding-right nil}))
 
@@ -427,10 +473,9 @@
            (= 1 (.-nodeType ^js x))))))
 
 (defn dom-anchor-hidden?
-  "Returns true when a DOM Element anchor is detached or hidden (display:none, visibility:hidden, [hidden], [inert])."
+  "Returns true when a DOM Element anchor is detached or visually hidden (display:none, visibility:hidden, [hidden])."
   [^js anchor]
-  (or (not (.-isConnected anchor))
-      (not (dom/el-visible? anchor))))
+  (not (dom/el-rendered? anchor)))
 
 (defn sync-arrow!
   "Mirrors computed placement `data-side`, `data-align`, and `--arrow-offset` onto an arrow element."

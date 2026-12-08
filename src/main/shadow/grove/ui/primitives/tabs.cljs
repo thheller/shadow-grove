@@ -165,8 +165,8 @@
       :tab
       {:role "tab"
        :focus :roving
-       :selects {:value (fn [{:keys [key]}] [key])
-                 :stop (fn [{:keys [key]}] [key])}
+       :selects {:value (store/by-value (fn [{:keys [key]}] [key]))
+                 :stop (store/by-value (fn [{:keys [key]}] [key]))}
        :state (fn [state {:keys [key props]}]
                 {:selected? (= (:value state) key)
                  :disabled? (boolean (or (:disabled? state) (:disabled? props)))})
@@ -216,7 +216,7 @@
 
       :panel
       {:role "tabpanel"
-       :selects {:value (fn [{:keys [key]}] [key])}
+       :selects {:value (store/by-value (fn [{:keys [key]}] [key]))}
        :present (fn [state {:keys [key props]}]
                   (boolean (or (= (:value state) key) (:keep-mounted? props))))
        :state (fn [state {:keys [key]}]
