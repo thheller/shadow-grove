@@ -388,18 +388,17 @@
   (testing "viewport-primitive resolves manager via rt-ref in :env into :items and cleans up watch on destroy"
     (let [rt-ref (sg/get-runtime ::toast-vp-unit-test-rt)
           _ (toast/init! rt-ref {:limit 3 :default-duration 5000})
-          mgr (toast/get-manager rt-ref)
-          _ (toast/add! mgr {:id "pre" :title "Pre-existing"})
+          _ (toast/add! rt-ref {:id "pre" :title "Pre-existing"})
           inst (store/create-instance toast/viewport-primitive {} {:env {::sg/runtime-ref rt-ref}})]
       (is (= ["pre"] (mapv :id (:items @(:store inst)))))
-      (toast/add! mgr {:id "post" :title "Post"})
+      (toast/add! rt-ref {:id "post" :title "Post"})
       (is (= ["pre" "post"] (mapv :id (:items @(:store inst)))))
       (store/destroy-instance! inst)
-      (toast/clear! mgr)
-      (toast/add! mgr {:id "after-destroy" :title "Ignored"})
+      (toast/clear! rt-ref)
+      (toast/add! rt-ref {:id "after-destroy" :title "Ignored"})
       (is (= ["pre" "post"] (mapv :id (:items @(:store inst))))
           "destroyed viewport stops watching manager")
-      (toast/clear! mgr))))
+      (toast/clear! rt-ref))))
 
 (deftest grouped-toggle-and-cancelable-dispatch-test
   (testing "grouped toggle dispatches ::toggle/pressed-change and supports cancelation & keyword overrides"

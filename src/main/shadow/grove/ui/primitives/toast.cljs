@@ -6,20 +6,18 @@
    - `init!` — initializes a runtime-scoped `ToastManager` on `rt-ref` and registers the
      `::fx` effect handler for `deftx` transactions.
    - `get-manager` — resolves the `ToastManager` from `env` (via `::sg/runtime-ref`), `rt-ref`,
-     runtime keyword, or `ToastManager`.
-   - `items` — reactive bind helper (`(bind toasts (toast/items))` resolving from `rt-ref` in
-     component `env` via `sg/watch`, or `(toast/items target)`).
-   - `create-toast-manager` — creates a standalone reactive `ToastManager` (`IDeref` + `IWatchable`).
+     or runtime keyword.
+   - `items` — reactive bind helper (`(bind toasts (toast/items))`) resolving the `ToastManager`
+     from `rt-ref` in component `env` via `sg/watch`.
    - `add!`, `dismiss!`, `clear!`, `pause-all!`, `resume-all!`, `remaining-ms` — polymorphic ops
      taking a `tx-env` (queues fx and returns `tx-env` for threading), component `env`, `fx-env`,
-     `rt-ref`, or `ToastManager`.
+     or `rt-ref`.
    - `viewport-primitive` — `define-primitive` spec (`::toast`).
 
    Options:
-   - `init!` / `create-toast-manager`: `{:limit 5 :default-duration 4000}`. `add!` accepts
+   - `init!`: `{:limit 5 :default-duration 4000}`. `add!` accepts
      `{:id :title :description :tone :duration}` (`:tone` default `:info`; non-finite/`:duration nil` stays).
-   - `viewport-primitive` (`ui/use` / `ui/sync!`): optional `:manager` (`ToastManager` override,
-     otherwise resolved from `rt-ref` in `env`) and optional `:on-dismiss`.
+   - `viewport-primitive` (`ui/use` / `ui/sync!`): optional `:on-dismiss`.
 
    Slots & Props:
    - `:viewport` — Top-Layer container (`role=\"region\"`, `aria-label=\"Notifications\"`,
@@ -198,20 +196,14 @@
     (set! timer-meta {})
     (reset! items-atom [])))
 
-(defn create-toast-manager
-  "Creates a reactive `ToastManager` (implements `IDeref` + `IWatchable` for `sg/watch` directly)."
-  ([] (create-toast-manager {}))
-  ([opts]
-   (ToastManager. (or opts {}))))
-
 (defn- tx-env? [x]
   (and (map? x)
        (some? (::sg/fx x))
        (not (:transact! x))))
 
 (defn get-manager
-  "Returns the `ToastManager` from a `ToastManager`, component `env`, `fx-env`,
-   `rt-ref`, or runtime keyword — or `nil` if `toast/init!` has not been called."
+  "Returns the `ToastManager` from component `env`, `fx-env`, `rt-ref`, or runtime keyword
+   — or `nil` if `toast/init!` has not been called."
   [target]
   (cond
     (instance? ToastManager target)
@@ -232,7 +224,7 @@
 
 (defn- resolve-manager! ^ToastManager [target]
   (or (get-manager target)
-      (throw (ex-info "toast manager not found; call (toast/init! rt-ref) during app init or pass a ToastManager"
+      (throw (ex-info "toast manager not found; call (toast/init! rt-ref) during app init"
                {:target target}))))
 
 (defn- fx-handler [{::sg/keys [runtime-ref]} [action arg]]
@@ -255,7 +247,7 @@
          opts (or opts {})]
      (if-let [^ToastManager existing (::manager @rt-ref)]
        (.configure! existing opts)
-       (let [mgr (create-toast-manager opts)]
+       (let [mgr (ToastManager. opts)]
          (swap! rt-ref
            (fn [rt]
              (if (::manager rt)
@@ -266,15 +258,12 @@
 
 (defn items
   "Reactive bind helper for `(bind toasts (toast/items))` inside a `defc`.
-   With no args, resolves the `ToastManager` from `rt-ref` in component `env` (installed by
-   `toast/init!`) and watches it via `sg/watch`. With an explicit `ToastManager` (or `env`,
-   `rt-ref`, or runtime keyword), watches the resolved manager via `sg/watch`."
-  ([]
-   (when-not rt/*env*
-     (throw (ex-info "toast/items with no args can only be used in component bind" {})))
-   (sg/watch (resolve-manager! rt/*env*)))
-  ([target]
-   (sg/watch (resolve-manager! target))))
+   Resolves the `ToastManager` from `rt-ref` in component `env` (installed by `toast/init!`)
+   and watches it via `sg/watch`."
+  []
+  (when-not rt/*env*
+    (throw (ex-info "toast/items can only be used in component bind" {})))
+  (sg/watch (resolve-manager! rt/*env*)))
 
 (defn add!
   "Adds a toast to the resolved manager, or queues `::fx` and returns `tx-env` when given a `tx-env`."
@@ -339,39 +328,25 @@
     (set! swap-cancel! (:swap-cancel! ctx))
     (set! destroying? (:destroying? ctx))
     (set! watch-key (:id ctx))
-    (.attach-manager! this (.manager this))
-    (when-let [on-opts (:on-options ctx)]
-      (on-opts (fn [_ _] (.attach-manager! this (.manager this)))))
+    (when-let [^ToastManager mgr (get-manager env)]
+      (set! watched-mgr mgr)
+      (let [cur-items (vec @mgr)]
+        (when (seq cur-items)
+          (store/store-set! store {:items cur-items})))
+      (add-watch mgr watch-key
+        (fn [_ _ _ next-items]
+          (store/store-set! store {:items next-items}))))
     (when-let [on-destroy (:on-destroy ctx)]
       (on-destroy
         (fn []
           (.sync-pause! this #{})
-          (.detach-manager! this)))))
+          (when watched-mgr
+            (remove-watch watched-mgr watch-key)
+            (set! watched-mgr nil))))))
 
   Object
   (manager [_]
-    (or (:manager (options-fn))
-        (get-manager env)))
-
-  (detach-manager! [_]
-    (when watched-mgr
-      (remove-watch watched-mgr watch-key)
-      (set! watched-mgr nil)))
-
-  (attach-manager! [this next-mgr]
-    (when-not (identical? watched-mgr next-mgr)
-      (.detach-manager! this)
-      (if next-mgr
-        (do
-          (set! watched-mgr next-mgr)
-          (let [cur-items (vec @next-mgr)]
-            (when (not= cur-items (:items (store/store-get store)))
-              (store/store-set! store {:items cur-items})))
-          (add-watch next-mgr watch-key
-            (fn [_ _ _ next-items]
-              (store/store-set! store {:items next-items}))))
-        (when (seq (:items (store/store-get store)))
-          (store/store-set! store {:items []})))))
+    (get-manager env))
 
   (sync-pause! [this next-reasons]
     (let [was-paused? (boolean (seq pause-reasons))
@@ -430,9 +405,9 @@
   "Top-layer Toast viewport primitive. Stays promoted above any modal dialog/drawer."
   (store/define-primitive
     {:name ::toast
-     :state (fn [opts]
+     :state (fn [_opts]
               {:paused? false
-               :items (if-let [mgr (:manager opts)] @mgr [])})
+               :items []})
      :api (fn [ctx]
             (ToastViewportController. ctx))
      :slots

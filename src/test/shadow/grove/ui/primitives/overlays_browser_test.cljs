@@ -18,13 +18,13 @@
 (def combo-items
   (mapv (fn [i] {:value (keyword (str "item-" i)) :label (str "Option " i)}) (range 100)))
 
-(defc ui-overlay-stack-harness [refs-atom ^:stable toast-mgr]
+(defc ui-overlay-stack-harness [refs-atom]
   (ref dlg (ui/use dialog/primitive))
   (ref tip (ui/use popover/tooltip-primitive {:delay 50 :close-delay 50}))
   (ref combo (ui/use select/primitive {:multiple? true :filter :fuzzy}))
   (ref alert (ui/use dialog/alert-primitive))
-  (ref vp (ui/use toast/viewport-primitive {:manager toast-mgr}))
-  (bind toasts (sg/watch toast-mgr))
+  (ref vp (ui/use toast/viewport-primitive))
+  (bind {:keys [items]} (ui/sync! vp))
   (bind _ (swap! refs-atom assoc :dlg dlg :combo combo :alert alert :tip tip))
   (render
     (swap! refs-atom update :renders (fnil inc 0))
@@ -60,17 +60,19 @@
                        [:button {:ui/part [alert :close]} "Cancel"]]))]))
 
          [:div {:data-test "toast-vp" :ui/part [vp :viewport]}
-          (sg/each toasts :id [{:keys [id title]}]
+          (sg/each items :id [{:keys [id title]}]
             (<< [:div {:ui/part [vp :item {:id id}]} title]))]])))
 
 (deftest nested-dialog-combobox-alert-and-persistent-toast-test
   (let [refs-atom (atom {:renders 0})
-        mgr (toast/create-toast-manager {:limit 3 :default-duration 5000})
-        {:keys [q unmount!]} (mount-test! (ui-overlay-stack-harness refs-atom mgr))]
+        {:keys [rt-ref q unmount!]}
+        (mount-test! nil
+          #(toast/init! % {:limit 3 :default-duration 5000})
+          (ui-overlay-stack-harness refs-atom))]
     (t/async done
       (run-steps! done
         (fn []
-          (toast/clear! mgr)
+          (toast/clear! rt-ref)
           (unmount!))
         [(fn []
            ;; Open parent Dialog
@@ -112,7 +114,7 @@
            (is (nil? (q "[data-test='combo-content']")) "Combobox closed on Escape")
            (is (some? (q "[data-test='dlg-content']")) "Parent Dialog stayed open")
            ;; Trigger toast and open nested Alert Dialog
-           (toast/add! mgr {:title "Modal-safe Toast" :tone :success})
+           (toast/add! rt-ref {:title "Modal-safe Toast" :tone :success})
            (.click (q "[data-test='open-alert']"))
            (wait-ms 80))
 
@@ -467,37 +469,40 @@
            (is (true? (ui/open? (:tip2 @refs-atom)))
                ":close-on-press? false keeps tooltip open when trigger is clicked"))]))))
 
-(defc ui-toast-regression-harness [^:stable toast-mgr]
-  (ref vp (ui/use toast/viewport-primitive {:manager toast-mgr}))
-  (bind toasts (sg/watch toast-mgr))
+(defc ui-toast-regression-harness []
+  (ref vp (ui/use toast/viewport-primitive))
+  (bind {:keys [items]} (ui/sync! vp))
   (render
     (<< [:div
          [:button {:data-test "outside-focus"} "Outside"]
          [:div {:data-test "toast-vp" :ui/part [vp :viewport]}
-          (sg/each toasts :id [{:keys [id title tone]}]
+          (sg/each items :id [{:keys [id title tone]}]
             (<< [:div {:data-test (str "toast-" id)
                        :ui/part [vp :item {:id id :tone tone}]}
                  [:span title]
                  [:button {:data-test (str "toast-btn-" id)} "Focus"]]))]])))
 
 (deftest toast-eviction-focus-pause-and-urgent-tone-test
-  (let [mgr (toast/create-toast-manager {:limit 2 :default-duration 5000})
-        state-box (atom {})
-        {:keys [q unmount!]} (mount-test! (ui-toast-regression-harness mgr))]
+  (let [state-box (atom {})
+        {:keys [rt-ref q unmount!]}
+        (mount-test! nil
+          #(toast/init! % {:limit 2 :default-duration 5000})
+          (ui-toast-regression-harness))
+        mgr (toast/get-manager rt-ref)]
     (t/async done
       (run-steps! done
         (fn []
-          (toast/clear! mgr)
+          (toast/clear! rt-ref)
           (unmount!))
         [(fn []
            ;; 1. :limit eviction cancels evicted toast timer
-           (toast/add! mgr {:id "t1" :title "Old" :duration 60})
-           (toast/add! mgr {:id "t2" :title "Mid" :duration 5000})
-           (toast/add! mgr {:id "t3" :title "New" :duration 5000})
+           (toast/add! rt-ref {:id "t1" :title "Old" :duration 60})
+           (toast/add! rt-ref {:id "t2" :title "Mid" :duration 5000})
+           (toast/add! rt-ref {:id "t3" :title "New" :duration 5000})
            (is (= ["t2" "t3"] (mapv :id @mgr)) ":limit 2 evicted oldest toast t1")
-           (is (nil? (toast/remaining-ms mgr "t1")) "evicted toast timer metadata cleared")
+           (is (nil? (toast/remaining-ms rt-ref "t1")) "evicted toast timer metadata cleared")
            ;; Re-add t1 with long duration; if old 60ms timer had survived, it would dismiss t1
-           (toast/add! mgr {:id "t1" :title "Readded" :duration 5000})
+           (toast/add! rt-ref {:id "t1" :title "Readded" :duration 5000})
            (wait-ms 95))
 
          (fn []
@@ -505,9 +510,9 @@
                "evicted toast's old timer was canceled and did not dismiss re-added toast")
 
            ;; 2. :tone :danger gets role="alert" + aria-live="assertive", normal gets role="status" + aria-live="polite"
-           (toast/clear! mgr)
-           (toast/add! mgr {:id "urg" :title "Fault" :tone :danger :duration 5000})
-           (toast/add! mgr {:id "norm" :title "Saved" :tone :info :duration 5000})
+           (toast/clear! rt-ref)
+           (toast/add! rt-ref {:id "urg" :title "Fault" :tone :danger :duration 5000})
+           (toast/add! rt-ref {:id "norm" :title "Saved" :tone :info :duration 5000})
            (wait-ms 30))
 
          (fn []
@@ -521,8 +526,8 @@
              (is (= "polite" (.getAttribute norm "aria-live")))
 
              ;; 3. Pause on :focusin / resume on :focusout preserves remaining ms (doesn't reset to 2000ms)
-             (toast/clear! mgr)
-             (toast/add! mgr {:id "p1" :title "Pausable" :duration 700})
+             (toast/clear! rt-ref)
+             (toast/add! rt-ref {:id "p1" :title "Pausable" :duration 700})
              (wait-ms 220)))
 
          (fn []
@@ -531,7 +536,7 @@
              (is (some? inner-btn))
              (dispatch-focus-event! inner-btn "focusin" nil)
              (is (.hasAttribute vp "data-paused") "focusin pauses toast viewport")
-             (let [rem-paused (toast/remaining-ms mgr "p1")]
+             (let [rem-paused (toast/remaining-ms rt-ref "p1")]
                (is (and (number? rem-paused) (< rem-paused 600) (> rem-paused 120))
                    (str "paused remaining-ms should reflect elapsed time, got: " rem-paused))
                (swap! state-box assoc :rem-paused rem-paused))
@@ -542,11 +547,11 @@
                  ^js out-btn (q "[data-test='outside-focus']")
                  rem-paused (:rem-paused @state-box)]
              (is (= ["p1"] (mapv :id @mgr)) "toast stayed alive while paused")
-             (is (= rem-paused (toast/remaining-ms mgr "p1"))
+             (is (= rem-paused (toast/remaining-ms rt-ref "p1"))
                  "remaining-ms stayed frozen during pause")
              (dispatch-focus-event! vp "focusout" out-btn)
              (is (not (.hasAttribute vp "data-paused")) "focusout outside viewport resumes timers")
-             (let [rem-resumed (toast/remaining-ms mgr "p1")]
+             (let [rem-resumed (toast/remaining-ms rt-ref "p1")]
                (is (and (number? rem-resumed)
                         (<= rem-resumed (+ (max 250 rem-paused) 40))
                         (< rem-resumed 600))

@@ -397,7 +397,7 @@
 ;; | `shadow.grove.ui.primitives.tabs` | `primitive` | automatic and manual tabs with sliding indicator | [ui-disclosure](/ui-disclosure/) |
 ;; | `shadow.grove.ui.primitives.popover` | `primitive`, `tooltip-primitive` | Top-Layer anchored popover and hover/focus tooltip | [ui-overlays](/ui-overlays/) |
 ;; | `shadow.grove.ui.primitives.dialog` | `primitive`, `alert-primitive`, `drawer-primitive` | modal dialog, alert dialog, swipeable slide-over drawer | [ui-overlays](/ui-overlays/) |
-;; | `shadow.grove.ui.primitives.toast` | `init!`, `viewport-primitive`, `items`, `add!`, `dismiss!`, `clear!`, `create-toast-manager` | persistent Top-Layer toasts above modals | [ui-overlays](/ui-overlays/) |
+;; | `shadow.grove.ui.primitives.toast` | `init!`, `viewport-primitive`, `items`, `add!`, `dismiss!`, `clear!` | persistent Top-Layer toasts above modals | [ui-overlays](/ui-overlays/) |
 ;; | `shadow.grove.ui.primitives.select` | `primitive` | keyword select with typeahead and searchable multi-select combobox | [ui-select](/ui-select/) |
 
 ;; # page
