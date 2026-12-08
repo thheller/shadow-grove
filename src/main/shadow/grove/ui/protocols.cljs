@@ -83,6 +83,17 @@
   (-action-wait-until! [this promise])
   (-action-set-pending! [this pending?]))
 
+(defprotocol IUndoStack
+  "Implemented by snapshot undo/redo stack controllers (`behavior/undo`)."
+  (-undo-record! [this state opts])
+  (-undo-seal! [this])
+  (-undo! [this])
+  (-redo! [this])
+  (-can-undo? [this])
+  (-can-redo? [this])
+  (-undo-map! [this f])
+  (-undo-reset! [this state]))
+
 (defprotocol IListbox
   "Implemented by listbox controllers (`behavior/listbox`)."
   (-option-id [this item-key])

@@ -1,0 +1,163 @@
+(ns shadow.grove.ui.behavior.lists-and-env-browser-test
+  "Browser integration tests for virtualizer, stick-to-bottom, scroll-picker, inline-edit,
+   async-options, preferences, color-scheme, pointer-kind, and mobile viewport behaviors."
+  (:require
+    [cljs.test :as t :refer (deftest is)]
+    [shadow.grove.ui.test-helpers :refer (wait-ms run-steps! dispatch-key!)]
+    [shadow.grove.ui.behavior.async-options :as async-options]
+    [shadow.grove.ui.behavior.inline-edit :as inline-edit]
+    [shadow.grove.ui.behavior.mobile :as mobile]
+    [shadow.grove.ui.behavior.preferences :as prefs]
+    [shadow.grove.ui.behavior.scroll-picker :as scroll-picker]
+    [shadow.grove.ui.behavior.stick-to-bottom :as stick]
+    [shadow.grove.ui.behavior.virtualizer :as virtualizer]
+    [shadow.grove.ui.store :as store]))
+
+(deftest lists-async-preferences-and-mobile-browser-test
+  (let [host (js/document.createElement "div")
+        _ (js/document.body.appendChild host)
+        ;; 1. Virtualizer connected to real scroller
+        v-scroller (js/document.createElement "div")
+        v-inner (js/document.createElement "div")
+        _ (do (set! (.. v-scroller -style -cssText) "height:100px;width:200px;overflow:auto")
+              (set! (.. v-inner -style -cssText) "height:2000px")
+              (.appendChild v-scroller v-inner)
+              (.appendChild host v-scroller))
+        virt (virtualizer/create-virtualizer {:count (constantly 50) :estimate (constantly 40) :overscan 1})
+        un-virt (virtualizer/virtual-connect virt v-scroller)
+        ;; 2. Stick-to-bottom
+        s-scroller (js/document.createElement "div")
+        _ (do (set! (.. s-scroller -style -cssText) "height:100px;width:200px;overflow:auto")
+              (dotimes [i 10]
+                (let [row (js/document.createElement "div")]
+                  (set! (.. row -style -cssText) "height:30px")
+                  (set! (.-textContent row) (str "msg-" i))
+                  (.appendChild s-scroller row)))
+              (.appendChild host s-scroller))
+        stb (stick/create-stick-to-bottom {:threshold 20})
+        un-stb (stick/stick-connect stb s-scroller)
+        ;; 3. Scroll picker
+        p-list (js/document.createElement "div")
+        _ (do (set! (.. p-list -style -cssText) "height:120px;width:100px;overflow:auto")
+              (dotimes [i 6]
+                (let [opt (js/document.createElement "div")]
+                  (.setAttribute opt "role" "option")
+                  (when (= i 0) (.setAttribute opt "aria-selected" "true"))
+                  (when (= i 2) (.setAttribute opt "aria-disabled" "true"))
+                  (set! (.. opt -style -cssText) "height:40px")
+                  (set! (.-textContent opt) (str "opt-" i))
+                  (.appendChild p-list opt)))
+              (.appendChild host p-list))
+        picked (atom [])
+        un-picker (scroll-picker/bind-scroll-picker! p-list
+                    {:on-select (fn [idx _] (swap! picked conj idx))})
+        ;; 4. Inline edit
+        committed (atom nil)
+        ie-prim (store/define-primitive
+                  {:name ::ie-test
+                   :state (fn [_] {:editing nil})
+                   :api (fn [ctx]
+                          (inline-edit/create-inline-edit ctx
+                            {:key :editing
+                             :value (constantly "old")
+                             :commit (fn [id txt _] (reset! committed [id txt]) true)}))
+                   :slots {:input {}}})
+        ie-inst (store/create-instance ie-prim {} {})
+        ie (:api ie-inst)
+        ie-inp (js/document.createElement "input")
+        _ (.appendChild host ie-inp)
+        ;; 5. Async options
+        aborted (atom 0)
+        ao (async-options/create-async-options
+             (fn [q {:keys [signal page]}]
+               (js/Promise.
+                 (fn [resolve]
+                   (.addEventListener signal "abort" (fn [] (swap! aborted inc)))
+                   (js/setTimeout
+                     (fn []
+                       (resolve {:items [(str q "-p" page)] :has-more? (< page 1)}))
+                     15))))
+             {:debounce 10 :min-length 1})
+        ;; 6. Preferences & Storage
+        ls (prefs/create-local-storage "sg-ui-test-pref")
+        _ (prefs/storage-remove! ls)
+        pref (prefs/create-preference {:attribute "data-density"
+                                       :values ["compact" "comfortable"]
+                                       :default-value "comfortable"
+                                       :storage ls})
+        cs (prefs/create-color-scheme)
+        pk (prefs/create-pointer-kind)
+        ;; 7. Mobile viewport & avoid-keyboard
+        vp-events (atom [])
+        un-vp (mobile/bind-viewport! host {:on-change #(swap! vp-events conj %)})
+        bar (js/document.createElement "div")
+        _ (.appendChild host bar)
+        un-ak (mobile/bind-avoid-keyboard! bar)]
+    (t/async done
+      (run-steps! done
+        (fn []
+          (un-virt) (un-stb) (un-picker) (un-vp) (un-ak)
+          (prefs/storage-remove! ls)
+          (store/destroy-instance! ie-inst)
+          (.remove host))
+        [(fn []
+           ;; Virtualizer
+           (is (= 2000.0 (virtualizer/virtual-size virt)))
+           (virtualizer/virtual-scroll-to-index! virt 20 {:align :start})
+           (is (>= (:index (first (virtualizer/virtual-items virt))) 19))
+
+           ;; Stick-to-bottom starts at bottom and follows
+           (is (true? (:following? (stick/stick-state stb))))
+           (is (true? (:at-bottom? (stick/stick-state stb))))
+           (stick/stick-release! stb)
+           (set! (.-scrollTop s-scroller) 0)
+           (let [row (js/document.createElement "div")]
+             (set! (.. row -style -cssText) "height:40px")
+             (.appendChild s-scroller row))
+
+           ;; Scroll picker wrote --picker-offset on options and handles PageDown
+           (is (seq (.. ^js (.-firstElementChild p-list) -style (getPropertyValue "--picker-offset"))))
+           (dispatch-key! (.-firstElementChild p-list) "PageDown")
+           (is (seq @picked))
+           (is (not= 2 (last @picked)) "PageDown skips aria-disabled option 2")
+
+           ;; Inline edit: type 'x' starts editing, bindInput sets value, Enter commits
+           (is (true? (inline-edit/edit-keydown! ie (js/KeyboardEvent. "keydown" #js {:key "x" :cancelable true}) :row-1)))
+           (let [unbind-in (inline-edit/edit-bind-input ie ie-inp)]
+             (is (= "x" (.-value ie-inp)))
+             (set! (.-value ie-inp) "updated")
+             (is (true? (inline-edit/edit-input-keydown! ie (js/KeyboardEvent. "keydown" #js {:key "Enter" :cancelable true}))))
+             (is (= [:row-1 "updated"] @committed))
+             (is (nil? (inline-edit/edit-id ie (store/store-get (:store ie-inst)))))
+             (unbind-in))
+
+           ;; Preferences & Storage
+           (is (true? (prefs/storage-available? ls)))
+           (is (true? (prefs/pref-set! pref "compact")))
+           (is (= "compact" (prefs/storage-get ls)))
+           (is (= "compact" (:value (prefs/pref-get pref))))
+           (is (contains? #{"light" "dark" "unknown"} (:system (prefs/color-scheme-get cs))))
+           (is (keyword? (:pointer (prefs/pointer-kind-get pk))))
+
+           ;; Mobile viewport
+           (is (seq @vp-events))
+           (is (seq (.. host -style (getPropertyValue "--visual-viewport-width"))))
+           (is (boolean? (mobile/matches-sheet?)))
+
+           ;; Async options: rapid query change debounces & loads, then loadMore appends page 1
+           (async-options/async-set-query! ao "al")
+           (async-options/async-set-query! ao "alp")
+           (wait-ms 60))
+
+         (fn []
+           (is (= {:query "alp" :items ["alp-p0"] :status :idle :error nil :has-more? true}
+                  (async-options/async-state ao)))
+           (async-options/async-load-more! ao)
+           (wait-ms 50))
+
+         (fn []
+           (is (= ["alp-p0" "alp-p1"] (:items (async-options/async-state ao))))
+           (is (false? (:has-more? (async-options/async-state ao))))
+           (is (true? (:unseen? (stick/stick-state stb))) "appended content while scrolled up marks :unseen?")
+           (stick/stick-scroll-to-bottom! stb)
+           (is (true? (:following? (stick/stick-state stb)))))]))))

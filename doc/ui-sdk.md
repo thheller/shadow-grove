@@ -18,24 +18,48 @@ For live interactive examples covering every primitive, run `npx shadow-cljs wat
 ## 1. Architecture Overview
 
 ```
-Pure CLJS Kernel (tested in Node & Chromium via src/test/shadow/grove/ui/kernel_test.cljs)
-├── shadow.grove.ui.protocols  Core behavioral protocols (IPrimitiveHandle, ICancelable, IOverlay, IToggle, IValue, IRoving, IListbox, ISelection, IPopupController)
+Pure CLJS Kernel (tested in Node & Chromium via src/test/shadow/grove/ui/{roles,math,store,primitives}_test.cljs)
+├── shadow.grove.ui.protocols  Core behavioral protocols (IPrimitiveHandle, ICancelable, IOverlay, IToggle, IValue, IRoving, IListbox, ISelection, IPopupController, IArea, IViewport, IUndoStack)
 ├── shadow.grove.ui.roles      WAI-ARIA role ontology & static/runtime invariant checks
-├── shadow.grove.ui.math       Pure algorithms: roving focus, decimal snap, selection, fuzzy/typeahead, placement
-└── shadow.grove.ui.store      define-primitive, defclass Store/Instance (0 atoms per instance), :live keys, O(1) :selects, change/commit, compose-slot, ID aliasing
+├── shadow.grove.ui.math       Pure algorithms: roving focus, decimal snap, on-grid, selection, fuzzy/typeahead, placement
+└── shadow.grove.ui.store      define-primitive, defclass Store/Instance (0 atoms per instance), :live keys, O(1) & custom :selects, change/commit/dispatch, settle-draft, derive-state!, dismissal?, compose-slot, ID aliasing
 
-Browser Platform & Composable Behaviors (CLJS — built with `shadow.cljs.modern/defclass` + protocols; browser-tested in src/test/shadow/grove/ui/browser_test.cljs)
+Browser Platform & Composable Behaviors (CLJS — built with `shadow.cljs.modern/defclass` + protocols; pure tests in `behavior/behaviors_test.cljs`, browser tests in `*_browser_test.cljs`)
 ├── shadow/grove/ui/base.css   Static @layer ui-sdk reset (included via :shadow.css/include)
 ├── shadow.grove.ui.dom        Input modality tracker, multi-channel DOM patcher, tabbables/visibility/order, live announcements (`announce!`), button/fieldset helpers
 └── shadow.grove.ui.behavior.*
-    ├── roving                 RovingFocus (IRoving) + sliding active indicator CSS vars
+    ├── roving                 RovingFocus (IRoving, supports custom `:move`) + sliding active indicator CSS vars
+    ├── focus                  2D spatial navigation (`spatial-move`), 2D grid roving (`create-grid-focus`, `by-cell`), focus recovery, focus guards (`keep-focus!`, `hold-focus!`)
     ├── pointer                rAF-coalesced drag (`bind-drag!`), single-drag `DragSession`, click suppression (`swallow-next-click!`)
+    ├── gesture                Velocity tracking, inertial projection, snap target choice, analytical spring solver/easing, rubber-band, radial sectors
     ├── area                   2D direct-manipulation surface (`create-area` / IArea — color pads, XY mixers, pan minimaps)
     ├── viewport               Pan/zoom/pinch/wheel/keyboard viewport (`create-viewport` / IViewport — infinite canvases & bounded media frames)
-    ├── layers                 Global overlay stack, Top Layer, ref-counted inert & scroll-lock, position!, WAAPI motion
+    ├── layers                 Global overlay stack, Top Layer, `bind-layer!`, ref-counted inert & scroll-lock, position!, WAAPI motion, `hidden="until-found"` (`bind-findable!`)
     ├── popup                  PopupController (IOverlay, IPopupController) + presets + reusable popup-*-slot builders
+    ├── preview                Hover/focus delayed preview with warm-group instant handoff (`create-preview`)
     ├── listbox                Typeahead, SelectionModel (ISelection), Listbox (IListbox)
-    └── repeat                 Press-and-hold (`bind-hold!`) and hold-to-repeat (`bind-repeat!`) for steppers & actions
+    ├── selection              Marquee lasso (`create-lasso`), 2D cell-range selection & TSV clipboard helpers (`create-cell-range`, `by-cell-range`)
+    ├── tree                   Tree collection indexing (`create-tree-collection`), `tree-from-paths`, visible row flattening, tri-state cascade checking
+    ├── repeat                 Press-and-hold (`bind-hold!`) and hold-to-repeat (`bind-repeat!`) for steppers & actions
+    ├── undo                   Coalesced undo/redo stack (`create-undo-stack` / IUndoStack)
+    ├── text                   Locale-aware folding, fuzzy matching & highlight segments, caret rects, input edge checks, Up/Down input history, input hints
+    ├── shortcuts              Platform-aware keyboard shortcuts, scopes, layer gating, conflict detection, `aria-keyshortcuts`
+    ├── dnd                    Edge auto-scroll, floating drag preview, optimistic `create-draft-move`, `settle-draft`
+    ├── reorder                1D list & 2D grid drag/keyboard reorder (`create-reorder`, `drop-index`, `grid-drop-index`)
+    ├── tree_reorder           Tree drag/keyboard reorder with reparenting & depth clamping (`create-tree-reorder`)
+    ├── transfer               Cross-list / kanban drag & keyboard transfer (`create-transfer`)
+    ├── move                   2D freeform drag & keyboard move with grid snap & bounds (`create-move`)
+    ├── resize                 8-handle / 2-edge box & split-pane resize with aspect lock (`create-resize`, `resize-box`)
+    ├── spans                  Timeline / calendar span create, move, resize & lane stacking (`create-spans`, `stack-spans`)
+    ├── swipe_actions          Touch swipe-to-reveal action drawers with velocity/spring settle (`create-swipe-actions`)
+    ├── connect                Node-graph port-to-port edge creation with magnetic snapping (`create-connect`)
+    ├── virtualizer            Variable-size virtual scroll windowing with ResizeObserver & scroll correction (`create-virtualizer`)
+    ├── stick_to_bottom        Chat/log auto-scroll tailing with user-scroll pause (`create-stick-to-bottom`)
+    ├── scroll_picker          Scroll-snap wheel picker binding (`bind-scroll-picker!`)
+    ├── inline_edit            Inline edit-in-place state machine (`create-inline-edit`)
+    ├── async_options          Debounced, AbortController-guarded async search & pagination (`create-async-options`)
+    ├── preferences            `localStorage`/`sessionStorage`/cookie storage, typed preferences, SSR pre-paint script, `color-scheme`, `pointer-kind`
+    └── mobile                 VisualViewport & soft-keyboard inset tracking (`bind-viewport!`, `bind-avoid-keyboard!`, `matches-sheet?`)
 
 Shadow-Grove Adapter
 └── shadow.grove.ui            (ref ctrl (ui/use ...)), (hook (ui/sync! ...)) / (bind ... (ui/sync! ...)),
@@ -214,7 +238,8 @@ When extending reusable slot definitions (such as `popup/popup-trigger-slot` or 
 | `:options` | `(fn [] merged-opts)` | Always returns latest merged static + dynamic options. |
 | `:change` | `(fn [k new-val details] -> bool)` | Controlled/uncontrolled state change with cancelable details & reentrancy guard. |
 | `:commit` | `(fn [k val details])` | Fires `:on-<k>-commit` (skipped while destroying). |
-| `:parts` | `(fn [slot-kw])` | Registered part records `{:slot :key :props :el ...}` for `slot-kw`. |
+| `:dispatch` | `(fn [k payload details] -> bool)` | Fires cancelable semantic/action events (`:on-<k>` or default event) with reentrancy guard. |
+| `:parts` | `(fn [])` / `(fn [slot-kw])` | Registered part records `{:slot :key :props :el ...}` across all slots or for `slot-kw`. |
 | `:element` | `(fn [slot-kw])` / `(fn [slot-kw part-key])` | Live DOM element for a bound part. |
 | `:props` | `(fn [slot-kw])` | Current props map for a bound part. |
 | `:on-options` | `(fn [listener])` | Subscribe to `sync-options!` calls `(fn [next-opts synced-patch])`. |
@@ -229,7 +254,7 @@ When extending reusable slot definitions (such as `popup/popup-trigger-slot` or 
 | `:role` | `string` or `(fn [state part] role-str)` | WAI-ARIA role (sets `role` attr and enables contract checking). Dynamic fns must also set `:roles [...]`. |
 | `:focus` | `:roving \| :tab-stop \| :active-descendant \| :native \| {:none "why"}` | Required by `roles.cljs` for focusable ARIA roles. |
 | `:keys` | `[:ArrowDown ...] \| {:none "why"}` | Required by `roles.cljs` for keyed ARIA roles (must pair with `:on {:keydown ...}` unless exempt). |
-| `:selects` | `{state-key (fn [part] [watched-vals])}` | **O(1) subscription filter**: part only updates when `state-key` transitions into/out of `watched-vals` (empty `[]` skips key). |
+| `:selects` | `{state-key (fn [part] [watched-vals])}` or `{state-key {:values fn :moved fn}}` | **O(1) subscription filter**: part only updates when `state-key` transitions into/out of `watched-vals` (empty `[]` skips key), or when custom `:moved` returns keys intersecting `:values` (used by `focus/by-cell` and `selection/by-cell-range`). |
 | `:present` | `(fn [state part] bool)` | Controls `ui/when-present` mounting (keep true while exit animations run!). |
 | `:state` | `(fn [state part] map)` | Derived slot state passed to `(ui/when-present ... (fn [slot-state] ...))`. |
 | `:attrs` | `(fn [state part] attr-map)` | Pure HTML/ARIA/data attributes + optional `:style {:--var "..."}`. Re-run on non-live store changes. |
@@ -243,10 +268,10 @@ Every slot function receives `part`:
 
 ### 3.4 Coding & Testing Rules for New Primitives
 
-1. **Keep pure algorithms in `math.cljs` / `store.cljs` and cover them in `src/test/shadow/grove/ui/kernel_test.cljs`** (runs in Node `:node-test` and Chromium `:test`), and cover DOM/ARIA/Grove/pointer/Top-Layer behaviors in `src/test/shadow/grove/ui/browser_test.cljs`.
+1. **Keep pure algorithms in `math.cljs` / `store.cljs` / `behavior/*.cljs` and cover them in `src/test/shadow/grove/ui/*_test.cljs`** (runs in Node `:node-test` and Chromium `:test`), and cover DOM/ARIA/Grove/pointer/Top-Layer behaviors in `src/test/shadow/grove/ui/**/*_browser_test.cljs` (Chromium `:test` only, using `shadow.grove.ui.test-helpers`).
 2. **Never shadow CLJS `set!`** in a local `let` binding (use `set-val!` or `write-val!`).
 3. **Prefer `shadow.grove.ui.protocols` + `shadow.cljs.modern/defclass` over maps of closures** — zero per-instance atoms, static protocol dispatch, and Closure `:advanced` dead-code elimination.
-4. **Zero `:role-warnings`**: verify `(empty? (:role-warnings my-prim/primitive))` in `shadow.grove.ui.kernel-test/all-primitives-role-contracts-test`.
+4. **Zero `:role-warnings`**: verify `(empty? (:role-warnings my-prim/primitive))` in `shadow.grove.ui.roles-test/all-primitives-role-contracts-test`.
 5. **Pointer capture / drag safety**: when parent and child slots can both initiate a drag (like Slider `:track` + `:thumb`), keep ONE shared `drag-state` field on the controller class, `stopPropagation` on `pointerdown`, listen to `pointermove`/`pointerup`/`pointercancel`/`blur` on `js/window` while active, and auto-end on mouse `pointermove` with `(zero? (.-buttons e))`.
 6. **Always guard `store-set!` vs `change`**: internal/ephemeral state (`:mounted?`, `:titled?`, `:highlighted`, `:dragging?`, `:stop`) uses `store/store-set!`; user-facing controllable state (`:value`, `:open?`, `:checked?`, `:query`) goes through `change` (and `commit` on completion).
 7. **Keep `shadow.grove.ui.*` strictly unstyled**: only structural/reset rules live in `shadow/grove/ui/base.css` inside `@layer ui-sdk`. Build styled kits in a thin component layer above the headless primitives.
@@ -259,17 +284,31 @@ Every slot function receives `part`:
 
 | `@ui-sdk/core` (`dist/foundation/...`) | `shadow.grove.ui` Equivalent | Notes |
 | --- | --- | --- |
-| `kernel/primitive.ts`, `store.ts`, `selects.ts`, `change.ts`, `part.ts`, `details.ts`, `attrs.ts` | `shadow.grove.ui.store` (`.cljs`) | Persistent maps/sets/vectors + `modern/defclass` `Store`/`Instance`; `change`/`commit` pass immutable `env` first for `sg/run-tx`. |
+| `kernel/primitive.ts`, `store.ts`, `selects.ts`, `change.ts`, `dispatch.ts`, `settle.ts`, `derive.ts`, `dismiss.ts`, `part.ts`, `details.ts`, `attrs.ts` | `shadow.grove.ui.store` (`.cljs`) | Persistent maps/sets/vectors + `modern/defclass` `Store`/`Instance`; `change`/`commit`/`dispatch` pass immutable `env` first for `sg/run-tx`; `settle-draft`, `derive-state!`, `dismissal?`, custom `:selects` matchers. |
 | `kernel/roles.ts`, `dev.ts` | `shadow.grove.ui.roles` (`.cljs`) | Full WAI-ARIA role/focus/press/keys/required-state/disallowed-attr checks. |
 | `kernel/modality.ts`, `input-source.ts`, `elements.ts`, `order.ts`, `events.ts`, `inline-style.ts` | `shadow.grove.ui.dom` (`.cljs`) + `shadow/grove/ui/base.css` | Capture-phase input modality tracker + multi-channel WeakMap attribute patcher + static `@layer ui-sdk`. |
-| `focus/roving.ts`, `motion/indicator.ts` | `shadow.grove.ui.behavior.roving` + `math` | `create-roving-focus`, `bind-indicator!`, `direction-between`. |
-| `popups/layers.ts`, `popups/inert.ts`, `popups/scroll-lock.ts`, `popups/position.ts`, `motion/presence.ts`, `disclosure/panel.ts` | `shadow.grove.ui.behavior.layers` + `math` | Global overlay stack, persistent Top Layer (`bind-persistent-layer!`), ref-counted `inert` & scroll lock, live `position!`, WAAPI `animate-in!`/`animate-out!`/`bind-panel!`. |
+| `focus/roving.ts`, `motion/indicator.ts` | `shadow.grove.ui.behavior.roving` + `math` | `create-roving-focus` (with custom `:move`), `bind-indicator!`, `direction-between`. |
+| `focus/{spatial,grid,recover,hold}.ts` | `shadow.grove.ui.behavior.focus` | `nearest-in-direction`, `spatial-move`, `create-grid-focus`, `by-cell`, `create-focus-recovery`, `keep-focus!`, `hold-focus!`, `press-keeps-focus`. |
+| `popups/layers.ts`, `popups/inert.ts`, `popups/scroll-lock.ts`, `popups/position.ts`, `motion/presence.ts`, `disclosure/{panel,findable}.ts` | `shadow.grove.ui.behavior.layers` + `math` | Global overlay stack, `bind-layer!`, persistent Top Layer (`bind-persistent-layer!`), ref-counted `inert` & scroll lock, live `position!`, WAAPI `animate-in!`/`animate-out!`/`bind-panel!`, `bind-findable!`. |
 | `popups/popup.ts`, `popups/presets.ts` | `shadow.grove.ui.behavior.popup` | Presets `:popover`, `:dialog`, `:alert-dialog`, `:drawer`, `:select`, `:tooltip` + reusable `popup-*-slot` builders. |
-| `lists/listbox.ts`, `lists/typeahead.ts`, `selection/selection.ts`, `text/*` | `shadow.grove.ui.behavior.listbox` + `math` | Virtual/real focus, fuzzy/contains/starts-with filtering, diacritic-folded typeahead, single/multi/Shift-range selection. |
-| `number/repeat.ts`, `direct-manipulation/{hold,repeat}.ts` | `shadow.grove.ui.behavior.repeat` + `math` | `bind-hold!` & `bind-repeat!` with pointer-leave pause, touch scroll safety & click suppression; exact decimal snapping. |
-| `drag-and-drop/pointer.ts` | `shadow.grove.ui.behavior.pointer` | `bind-drag!`, `create-drag-session`, `swallow-next-click!`, `is-drag?`. |
+| `popups/preview.ts` | `shadow.grove.ui.behavior.preview` | `create-preview` delayed hover/focus preview with warm-group instant handoff. |
+| `lists/listbox.ts`, `lists/typeahead.ts`, `selection/selection.ts` | `shadow.grove.ui.behavior.listbox` + `math` | Virtual/real focus, fuzzy/contains/starts-with filtering, diacritic-folded typeahead, single/multi/Shift-range selection. |
+| `selection/{lasso,cell-range}.ts` | `shadow.grove.ui.behavior.selection` | `create-lasso`, `rects-touch?`, `create-cell-range`, `by-cell-range`, `cells->text`, `text->cells`. |
+| `lists/tree.ts`, `selection/tree-checked.ts` | `shadow.grove.ui.behavior.tree` | `create-tree-collection`, `tree-data-nodes`, `tree-from-paths`, `visible-tree-rows`, `tree-checked-states`, `toggle-tree-checked`. |
+| `lists/virtual.ts`, `lists/stick-to-bottom.ts`, `lists/scroll-picker.ts` | `shadow.grove.ui.behavior.{virtualizer,stick_to_bottom,scroll_picker}` | Variable-size virtualizer, chat/log auto-tailing, scroll-snap wheel picker. |
+| `lists/async-options.ts` | `shadow.grove.ui.behavior.async_options` | `create-async-options` debounced, abort-safe async option search & pagination. |
+| `text/{locale,fold,match,fuzzy,caret,edge,history,hints}.ts` | `shadow.grove.ui.behavior.text` | Locale folding, match highlight ranges/segments, fuzzy scoring/filter, caret rects, text edge detection, Up/Down input history, input hints. |
+| `shortcuts/*` | `shadow.grove.ui.behavior.shortcuts` | `create-shortcuts`, `global-shortcuts`, platform formatting, `aria-keyshortcuts`, scopes, layer gating & conflict checks. |
+| `history/undo.ts` | `shadow.grove.ui.behavior.undo` | `create-undo-stack` (`IUndoStack`) with time-window coalescing, `seal!`, `map-entries!`. |
+| `gesture/{velocity,snap,spring,rubber-band,sector}.ts` | `shadow.grove.ui.behavior.gesture` | Velocity tracker, inertial projection, snap target selection, analytical spring solver/CSS `linear()` easing, rubber-band, radial sectors. |
+| `number/{step,repeat}.ts`, `direct-manipulation/{hold,repeat}.ts` | `shadow.grove.ui.behavior.repeat` + `math` | `bind-hold!` & `bind-repeat!` with pointer-leave pause, touch scroll safety & click suppression; `math/snap`, `math/on-grid`. |
 | `direct-manipulation/area.ts` | `shadow.grove.ui.behavior.area` | `create-area` 2D direct-manipulation surface (pointer drag + 2D slider keyboard/ARIA). |
-| `canvas/viewport.ts` | `shadow.grove.ui.behavior.viewport` + `math` | `create-viewport` live pan/zoom/pinch/wheel/keyboard/findable behavior with optional `:clamp` & `:can-pan?` for bounded media. |
+| `direct-manipulation/{move,resize,spans,swipe-actions,inline-edit}.ts` | `shadow.grove.ui.behavior.{move,resize,spans,swipe_actions,inline_edit}` | 2D move, 8-handle/split resize, timeline spans + stacking, swipe-to-reveal drawers, inline edit-in-place. |
+| `drag-and-drop/{pointer,auto-scroll,preview,draft-move}.ts` | `shadow.grove.ui.behavior.{pointer,dnd}` | `bind-drag!`, `create-drag-session`, `swallow-next-click!`, `create-auto-scroll`, `bind-drag-preview!`, `create-draft-move`. |
+| `drag-and-drop/{reorder,tree-reorder,transfer}.ts` | `shadow.grove.ui.behavior.{reorder,tree_reorder,transfer}` | 1D/grid reorder, tree reparenting reorder, cross-list/kanban transfer (pointer + keyboard + live announcements). |
+| `canvas/{viewport,connect}.ts` | `shadow.grove.ui.behavior.{viewport,connect}` + `math` | `create-viewport` pan/zoom/pinch/wheel/keyboard + `create-connect` node-graph port wiring. |
+| `storage/storage.ts`, `preferences/{preference,color-scheme,pointer-kind}.ts` | `shadow.grove.ui.behavior.preferences` | Local/session/cookie storage, typed preferences, pre-paint `preferences-script`, `create-color-scheme`, `create-pointer-kind`. |
+| `mobile/{sheet-media,viewport,avoid-keyboard}.ts` | `shadow.grove.ui.behavior.mobile` | `matches-sheet?`, `bind-viewport!`, `bind-avoid-keyboard!`, `keyboard-inset`. |
 | `platform/{announce,button}.ts`, `forms/form.ts` | `shadow.grove.ui.dom` | `announce!`, `prepare-announcements!`, `button-element*`, `watch-form-disabled!`. |
 | `@ui-sdk/react` (`preview`/`view`/`handOver`/`keep`/`asChild`) & `@ui-sdk/web` (Custom Elements) | `shadow.grove.ui` (`.cljs`) | Replaced entirely by Shadow-Grove `IRefInit`/`IRefDidUpdate`/`IRefDestroy`/`IDeref`/`IWatchable` + `:ui/part`/`:ui/parts` custom attributes. |
 
@@ -291,11 +330,11 @@ When reading a primitive under `node_modules/@ui-sdk/core/dist/components/<name>
 
 | Primitive | Composes Existing `shadow.grove.ui` Behaviors | Additional Foundation Needed | Typical Use Cases |
 | --- | --- | --- | --- |
-| **`menu` / `context-menu`** | `popup` (`:popover` / `:select` preset) + `listbox` (`focus: :real`) + `roving` | Submenu hover-intent triangle (optional) | Table row action menus, right-click context menus, overflow tool menus |
-| **`command` (⌘K palette)** | `dialog` + `listbox` (fuzzy filter, live `:highlighted`) | Global shortcut helper (tiny `keydown` listener) | Command palettes, global quick-jump navigation, fuzzy action search |
+| **`menu` / `context-menu`** | `popup` (`:popover` / `:select` preset) + `listbox` (`focus: :real`) + `roving` + `preview` | Submenu hover-intent triangle (optional) | Table row action menus, right-click context menus, overflow tool menus |
+| **`command` (⌘K palette)** | `dialog` + `listbox` + `text/fuzzy-filter` + `shortcuts` | None (all behaviors ported) | Command palettes, global quick-jump navigation, fuzzy action search |
 | **`color-picker`** | `slider` (1D hue/alpha) + `behavior/area` (2D pad) + `math/clamp` | `foundation/color` HSV/RGB/OKLCH conversions | Theme editors, design canvases, brand/palette pickers |
-| **`date-picker` / `calendar`** | `popup` + `roving` (`:orientation :both` 2D grid) | Pure CLJS calendar grid math (`foundation/date`) | Scheduling inputs, booking forms, custom date-range filters for charts |
-| **`tree`** | `roving` + `listbox/create-selection` + `collapsible` | Tree-node expand/collapse + Left/Right parent/child navigation | File explorers, nested navigation sidebars, JSON/schema inspectors |
+| **`date-picker` / `calendar`** | `popup` + `focus/create-grid-focus` + `selection/create-cell-range` | Pure CLJS calendar grid math (`foundation/date`) | Scheduling inputs, booking forms, custom date-range filters for charts |
+| **`tree`** | `behavior/tree` + `roving` + `listbox/create-selection` + `tree_reorder` | None (tree collection, visible rows, tri-state checking & tree reorder ported) | File explorers, nested navigation sidebars, JSON/schema inspectors |
 | **`meter` / `progress`** | `store` + `math/value->percent` | None (~35 LOC) | Upload/task progress indicators, storage/quota gauges, health meters |
 
 ---
@@ -305,8 +344,8 @@ When reading a primitive under `node_modules/@ui-sdk/core/dist/components/<name>
 1. **Pure kernel tests in Node (`:node-test`)**:
    ```bash
    npx shadow-cljs compile node-test && node out/node-test/test.js
-   # Or run only the UI kernel suite:
-   node out/node-test/test.js --test=shadow.grove.ui.kernel-test
+   # Or run a single UI test namespace:
+   node out/node-test/test.js --test=shadow.grove.ui.store-test
    ```
 2. **Browser unit & integration tests (`:test`, `:browser-test` target)**:
    - Headless Chromium CLI:

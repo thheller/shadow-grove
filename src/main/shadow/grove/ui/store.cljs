@@ -160,7 +160,7 @@
     patch))
 
 (defn notify-subscribers!
-  [listeners skip-groups select-index changed-keys prev-state next-state live-only? delivered?]
+  [listeners skip-groups select-index custom-moved changed-keys prev-state next-state live-only? delivered?]
   (let [info {:changed changed-keys
               :prev prev-state
               :next next-state
@@ -184,14 +184,23 @@
       (doseq [k changed-keys
               :let [val-map (get select-index k)]
               :when (seq val-map)]
-        (let [moved (moved-values (get prev-state k) (get next-state k))]
-          (doseq [mv moved
-                  :let [bucket (get val-map mv)]
-                  :when (seq bucket)
-                  [id f] bucket]
-            (when-not (contains? @notified id)
-              (vswap! notified conj id)
-              (f info))))))))
+        (let [mfn (get custom-moved k)
+              moved (if (fn? mfn)
+                      (mfn (get prev-state k) (get next-state k))
+                      (moved-values (get prev-state k) (get next-state k)))]
+          (if (or (= moved :all) (true? moved))
+            (doseq [[_ bucket] val-map
+                    [id f] bucket]
+              (when-not (contains? @notified id)
+                (vswap! notified conj id)
+                (f info)))
+            (doseq [mv moved
+                    :let [bucket (get val-map mv)]
+                    :when (seq bucket)
+                    [id f] bucket]
+              (when-not (contains? @notified id)
+                (vswap! notified conj id)
+                (f info)))))))))
 
 (defn add-select-entries [skip-groups select-index skip-ks value-entries sub-id listener]
   [(assoc-in skip-groups [skip-ks sub-id] listener)
@@ -227,6 +236,7 @@
   (field listeners {})
   (field skip-groups {})
   (field select-index {})
+  (field custom-moved {})
   (field ^number next-sub-id 0)
 
   (constructor [this initial-state live-set]
@@ -252,23 +262,25 @@
                                 (every? live-keys changed))
                 ls listeners
                 sg skip-groups
-                idx select-index]
+                idx select-index
+                cm custom-moved]
             (set! state next-state)
             (when-not live-only?
               (set! renders (inc renders)))
             (when-not delivered?
               (set! writes (inc writes)))
-            (notify-subscribers! ls sg idx changed prev next-state live-only? delivered?)
+            (notify-subscribers! ls sg idx cm changed prev next-state live-only? delivered?)
             true)))))
 
   (-store-touch! [_]
     (let [cur state
           ls listeners
           sg skip-groups
-          idx select-index]
+          idx select-index
+          cm custom-moved]
       (set! renders (inc renders))
       (set! writes (inc writes))
-      (notify-subscribers! ls sg idx #{} cur cur false false)))
+      (notify-subscribers! ls sg idx cm #{} cur cur false false)))
 
   (-store-subscribe [_ listener select-spec]
     (let [sub-id (inc next-sub-id)]
@@ -279,12 +291,21 @@
           (fn []
             (set! listeners (dissoc listeners sub-id))))
         (let [skip-ks (into #{} (keys select-spec))
-              value-entries (vec (for [[k vals] select-spec
+              value-entries (vec (for [[k spec] select-spec
+                                       :let [vals (if (map? spec) (:values spec) spec)]
                                        v vals]
                                    [k v]))
+              moved-entries (reduce-kv
+                              (fn [acc k spec]
+                                (if (and (map? spec) (fn? (:moved spec)))
+                                  (assoc acc k (:moved spec))
+                                  acc))
+                              custom-moved
+                              select-spec)
               [next-sg next-idx] (add-select-entries skip-groups select-index skip-ks value-entries sub-id listener)]
           (set! skip-groups next-sg)
           (set! select-index next-idx)
+          (set! custom-moved moved-entries)
           (fn []
             (let [[sg2 idx2] (remove-select-entries skip-groups select-index skip-ks value-entries sub-id)]
               (set! skip-groups sg2)
@@ -355,8 +376,18 @@
                   n)]
       (keyword event-ns (str clean "-" suffix)))))
 
+(def dismiss-reasons
+  "Dismissal reasons recognized by `dismissal?` (Escape, outside press, focus-out, blur, back, swipe)."
+  #{:escape-key :outside-press :focus-out :window-blur :back :swipe})
+
+(defn dismissal?
+  "True when `reason` is a dismissal reason (`isDismissal` in `@ui-sdk/core`)."
+  [reason]
+  (contains? dismiss-reasons reason))
+
 (def programmatic-reasons
-  #{:imperative :reset :item-removed :timeout :external :anchor-hidden :unmount})
+  #{:imperative :reset :restore :item-removed :timeout :external :anchor-hidden :unmount
+    :image-load :image-error :resize :page-hide})
 
 (defn resolve-source
   [reason event-source-fn]
@@ -452,6 +483,82 @@
                 {:value val :reason r :source src}
                 event))))))))
 
+(defn make-dispatch
+  "Creates `(fn [callback-kw value details] -> canceled?)` for cancelable non-state actions
+   (like `:on-delete` or `:on-create`). Returns true when the callback/handler called `(ui/cancel! ctrl)`
+   or `(:cancel! details)`."
+  [ctx source-resolver]
+  (let [{:keys [env options emit-event event-ns swap-cancel!]} ctx]
+    (fn [cb-key val {:keys [reason event source] :as details}]
+      (let [canceled-ref (volatile! false)
+            prev-cancel (when swap-cancel! (swap-cancel! canceled-ref))
+            r (or reason :imperative)
+            src (or source
+                    (resolve-source reason
+                      (when source-resolver #(source-resolver event))))
+            opts (options)
+            cb (get opts cb-key)]
+        (try
+          (cond
+            (fn? cb)
+            (let [cb-details (assoc (or details {})
+                               :reason r
+                               :source src
+                               :cancel! (fn [] (vreset! canceled-ref true))
+                               :canceled? (fn [] @canceled-ref))]
+              (cb env val cb-details))
+
+            (and (some? cb) (fn? emit-event))
+            (emit-event cb {:value val :reason r :source src} event)
+
+            (and (nil? cb) event-ns (fn? emit-event))
+            (let [n (name cb-key)
+                  ev-name (if (str/starts-with? n "on-") (subs n 3) n)
+                  ev-id (keyword event-ns ev-name)]
+              (emit-event {:e ev-id :e/bubble? false}
+                {:value val :reason r :source src}
+                event)))
+          (finally
+            (when swap-cancel! (swap-cancel! prev-cancel))))
+        @canceled-ref))))
+
+(defn settle-draft
+  "Clears a drag/edit draft once the committed value arrives in `store`, so a controlled
+   value never flashes its old state between drop and the parent's re-sync.
+   `value-fn` reads the current state value; `before` is the value prior to commit."
+  [store value-fn before clear-fn]
+  (if (not= (value-fn) before)
+    (clear-fn)
+    (let [done? (volatile! false)
+          unsub-ref (volatile! nil)
+          timer-ref (volatile! nil)
+          done! (fn []
+                  (when-not @done?
+                    (vreset! done? true)
+                    (when-let [u @unsub-ref] (u))
+                    (when-let [t @timer-ref] (js/clearTimeout t))
+                    (clear-fn)))]
+      (vreset! unsub-ref
+        (store-subscribe store
+          (fn [_]
+            (when (not= (value-fn) before)
+              (done!)))
+          {}))
+      (vreset! timer-ref (js/setTimeout done! 0))
+      done!)))
+
+(defn derive-state!
+  "Subscribes to `store` and writes any non-nil patch returned by `(derive-fn state)`.
+   Set `{:live? false}` to ignore live-only updates. Returns the unsubscribe function."
+  ([store derive-fn] (derive-state! store derive-fn nil))
+  ([store derive-fn {:keys [live?] :or {live? true}}]
+   (store-subscribe store
+     (fn [{:keys [live-only?]}]
+       (when (or live? (not live-only?))
+         (when-let [patch (derive-fn (store-get store))]
+           (store-set! store patch))))
+     {})))
+
 ;; ============================================================================
 ;; 4. Pure Slot Composition Combinator (`compose-slot`)
 ;; ============================================================================
@@ -471,20 +578,26 @@
     :else nil))
 
 (defn merge-select-specs
-  "Combines two slot `:selects` maps `{state-key -> vec-or-fn}`."
+  "Combines two slot `:selects` maps `{state-key -> vec-or-fn-or-spec-map}`."
   [sa sb]
   (cond
     (and (seq sa) (seq sb))
     (reduce-kv
       (fn [acc k b-spec]
         (if-let [a-spec (get acc k)]
-          (assoc acc k
-            (if (or (fn? a-spec) (fn? b-spec))
-              (fn [pctx]
-                (let [av (if (fn? a-spec) (a-spec pctx) a-spec)
-                      bv (if (fn? b-spec) (b-spec pctx) b-spec)]
-                  (into [] (distinct) (concat av bv))))
-              (into [] (distinct) (concat a-spec b-spec))))
+          (let [a-map? (map? a-spec)
+                b-map? (map? b-spec)
+                a-vf (if a-map? (:values a-spec) a-spec)
+                b-vf (if b-map? (:values b-spec) b-spec)
+                merged-vals (if (or (fn? a-vf) (fn? b-vf))
+                              (fn [pctx]
+                                (let [av (if (fn? a-vf) (a-vf pctx) a-vf)
+                                      bv (if (fn? b-vf) (b-vf pctx) b-vf)]
+                                  (into [] (distinct) (concat av bv))))
+                              (into [] (distinct) (concat a-vf b-vf)))
+                moved (or (when b-map? (:moved b-spec))
+                          (when a-map? (:moved a-spec)))]
+            (assoc acc k (if moved {:values merged-vals :moved moved} merged-vals)))
           (assoc acc k b-spec)))
       sa
       sb)
@@ -742,8 +855,10 @@
                       :options (fn [] opts)
                       :on-options (fn [f] (set! on-options (conj on-options f)))
                       :on-destroy (fn [f] (set! on-destroy (conj on-destroy f)))
-                      :parts (fn [slot-kw]
-                               (into [] (filter #(= slot-kw (:slot %))) (vals parts)))
+                      :parts (fn
+                               ([] (vec (vals parts)))
+                               ([slot-kw]
+                                (into [] (filter #(= slot-kw (:slot %))) (vals parts))))
                       :element (fn
                                  ([slot-kw]
                                   (some (fn [p] (when (= slot-kw (:slot p)) (:el p))) (vals parts)))
@@ -764,7 +879,8 @@
                       :warn warn}
             full-ctx (assoc ctx-base
                        :change (make-change ctx-base source-resolver)
-                       :commit (make-commit ctx-base source-resolver))
+                       :commit (make-commit ctx-base source-resolver)
+                       :dispatch (make-dispatch ctx-base source-resolver))
             api-fn (:api prim)]
         (set! ctx full-ctx)
         (set! api (api-fn full-ctx)))))
@@ -1012,7 +1128,8 @@
       {})))
 
 (defn part-select-spec
-  "Resolves a slot's `:selects` map into `{state-key -> [watched-values]}` for `store-subscribe`."
+  "Resolves a slot's `:selects` map into `{state-key -> [watched-values] | {:values [...] :moved fn}}`
+   for `store-subscribe`."
   [inst slot-kw props]
   (let [sdef (slot-def inst slot-kw)
         sel (:selects sdef)]
@@ -1020,7 +1137,13 @@
       (let [pctx (make-part-ctx inst slot-kw props nil)]
         (reduce-kv
           (fn [acc k spec]
-            (assoc acc k (if (fn? spec) (vec (spec pctx)) (vec spec))))
+            (assoc acc k
+              (cond
+                (map? spec)
+                (let [vf (:values spec)]
+                  (assoc spec :values (if (fn? vf) (vec (vf pctx)) (vec vf))))
+                (fn? spec) (vec (spec pctx))
+                :else (vec spec))))
           {}
           sel)))))
 

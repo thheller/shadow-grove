@@ -24,13 +24,14 @@
   (field disabled-fn)
   (field focusable-fn)
   (field preferred-fn)
+  (field move-fn)
   (field registered {})
   (field remembered nil)
   (field holder nil)
   (field ^boolean moving? false)
 
   (constructor [this init-ctx opts]
-    (let [{:keys [key orientation loop? disabled? focusable? preferred?]
+    (let [{:keys [key orientation loop? disabled? focusable? preferred? move]
            :or {key :stop
                 orientation (constantly :horizontal)
                 loop? (constantly true)
@@ -48,6 +49,7 @@
       (set! disabled-fn disabled?)
       (set! focusable-fn focusable?)
       (set! preferred-fn preferred?)
+      (set! move-fn move)
       (set! registered {})
       (let [unsub (store/store-subscribe st
                     (fn [{:keys [changed]}]
@@ -137,34 +139,50 @@
 
   (-roving-keydown [this ^js event ^js el]
     (when-not (or (.-defaultPrevented event)
-                  (.-altKey event)
-                  (.-ctrlKey event)
-                  (.-metaKey event))
-      (let [orient (orientation-fn)
-            step (math/step-for (.-key event) orient (dom/is-rtl? el))]
-        (when (some? step)
-          (let [all (filterv #(.entry-focusable? this %)
-                      (p/-roving-items this))
-                idx (loop [i 0]
-                      (cond
-                        (= i (count all)) -1
-                        (identical? (:el (nth all i)) el) i
-                        :else (recur (inc i))))]
-            (when (>= idx 0)
-              (let [from (nth all idx)
-                    next-idx (math/move-index idx step (count all) (boolean (loop-fn)))
-                    to (when (some? next-idx) (nth all next-idx))]
-                (when to
-                  (.preventDefault event)
+                  (.-altKey event))
+      (if (fn? move-fn)
+        (let [all (filterv #(.entry-focusable? this %) (p/-roving-items this))
+              from (some #(when (identical? (:el %) el) %) all)]
+          (when from
+            (let [to-key (move-fn event {:from from :items all :rtl? (dom/is-rtl? el)})]
+              (when (some? to-key)
+                (.preventDefault event)
+                (let [to (some #(when (= (:key %) to-key) %) all)]
                   (when remember?
-                    (set! remembered (:key to)))
-                  (.set-stop! this (:key to))
-                  (when-not (identical? (:el to) (:el from))
+                    (set! remembered to-key))
+                  (.set-stop! this to-key)
+                  (when (and to (not (identical? (:el to) (:el from))))
                     (dom/move-focus! (:el to) {:prevent-scroll? false}))
-                  {:key (:key to)
+                  {:key to-key
                    :from (:key from)
                    :el (:el to)
-                   :shift? (boolean (.-shiftKey event))}))))))))
+                   :shift? (boolean (.-shiftKey event))})))))
+        (when-not (or (.-ctrlKey event) (.-metaKey event))
+          (let [orient (orientation-fn)
+                step (math/step-for (.-key event) orient (dom/is-rtl? el))]
+            (when (some? step)
+              (let [all (filterv #(.entry-focusable? this %)
+                          (p/-roving-items this))
+                    idx (loop [i 0]
+                          (cond
+                            (= i (count all)) -1
+                            (identical? (:el (nth all i)) el) i
+                            :else (recur (inc i))))]
+                (when (>= idx 0)
+                  (let [from (nth all idx)
+                        next-idx (math/move-index idx step (count all) (boolean (loop-fn)))
+                        to (when (some? next-idx) (nth all next-idx))]
+                    (when to
+                      (.preventDefault event)
+                      (when remember?
+                        (set! remembered (:key to)))
+                      (.set-stop! this (:key to))
+                      (when-not (identical? (:el to) (:el from))
+                        (dom/move-focus! (:el to) {:prevent-scroll? false}))
+                      {:key (:key to)
+                       :from (:key from)
+                       :el (:el to)
+                       :shift? (boolean (.-shiftKey event))}))))))))))
 
   (-roving-bind [this ^js el part]
     (let [k (:key part)

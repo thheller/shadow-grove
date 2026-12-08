@@ -1,0 +1,527 @@
+(ns shadow.grove.ui.primitives.overlays-browser-test
+  "Browser integration tests for Dialog, Alert Dialog, Drawer, Popover, Tooltip, Toast, and Top-Layer stacking."
+  (:require
+    [cljs.test :as t :refer (deftest is)]
+    [shadow.grove :as sg :refer (defc <<)]
+    [shadow.grove.ui.test-helpers :refer (wait-ms mount-test! run-steps! dispatch-key! dispatch-focus-event! dispatch-pointer!)]
+    [shadow.grove.ui :as ui]
+    [shadow.grove.ui.behavior.layers :as layers]
+    [shadow.grove.ui.dom :as dom]
+    [shadow.grove.ui.primitives.dialog :as dialog]
+    [shadow.grove.ui.primitives.popover :as popover]
+    [shadow.grove.ui.primitives.select :as select]
+    [shadow.grove.ui.primitives.toast :as toast]
+    [shadow.grove.ui.store :as store]))
+
+;; Nested Dialog + 100-item 0-rerender Combobox + Alert Dialog + Top-Layer Toast
+
+(def combo-items
+  (mapv (fn [i] {:value (keyword (str "item-" i)) :label (str "Option " i)}) (range 100)))
+
+(defc ui-overlay-stack-harness [refs-atom ^:stable toast-mgr]
+  (ref dlg (ui/use dialog/primitive))
+  (ref tip (ui/use popover/tooltip-primitive {:delay 50 :close-delay 50}))
+  (ref combo (ui/use select/primitive {:multiple? true :filter :fuzzy}))
+  (ref alert (ui/use dialog/alert-primitive))
+  (ref vp (ui/use toast/viewport-primitive {:manager toast-mgr}))
+  (bind toasts (sg/watch toast-mgr))
+  (bind _ (swap! refs-atom assoc :dlg dlg :combo combo :alert alert :tip tip))
+  (render
+    (swap! refs-atom update :renders (fnil inc 0))
+    (<< [:div
+         ;; Single button carrying BOTH Tooltip & Dialog triggers via :ui/parts!
+         [:button {:data-test "open-dlg" :ui/parts [[tip :trigger] [dlg :trigger]]} "Open Dialog"]
+
+         (ui/when-present [dlg :backdrop]
+           (<< [:div {:ui/part [dlg :backdrop]}]))
+
+         (ui/when-present [dlg :content]
+           (<< [:div {:data-test "dlg-content" :ui/part [dlg :content]}
+                [:h2 {:ui/part [dlg :title]} "Group Editor"]
+                [:button {:data-test "combo-trig" :ui/part [combo :trigger]} "Pick Options"]
+
+                (ui/when-present [combo :content]
+                  (<< [:div {:data-test "combo-content" :ui/part [combo :content]}
+                       [:input {:data-test "combo-inp" :aria-label "Filter" :ui/part [combo :input]}]
+                       [:div {:data-test "combo-list" :ui/part [combo :list]}
+                        (sg/each combo-items :value [{:keys [value label]}]
+                          (<< [:div {:data-test (str "opt-" (name value))
+                                     :ui/part [combo :item {:value value :label label}]}
+                               label]))]]))
+
+                [:button {:data-test "open-alert" :ui/part [alert :trigger]} "Reset"]
+
+                (ui/when-present [alert :backdrop]
+                  (<< [:div {:ui/part [alert :backdrop]}]))
+
+                (ui/when-present [alert :content]
+                  (<< [:div {:data-test "alert-content" :ui/part [alert :content]}
+                       [:h3 {:ui/part [alert :title]} "Confirm?"]
+                       [:button {:ui/part [alert :close]} "Cancel"]]))]))
+
+         [:div {:data-test "toast-vp" :ui/part [vp :viewport]}
+          (sg/each toasts :id [{:keys [id title]}]
+            (<< [:div {:ui/part [vp :item {:id id}]} title]))]])))
+
+(deftest nested-dialog-combobox-alert-and-persistent-toast-test
+  (let [refs-atom (atom {:renders 0})
+        mgr (toast/create-toast-manager {:limit 3 :default-duration 5000})
+        {:keys [q unmount!]} (mount-test! (ui-overlay-stack-harness refs-atom mgr))]
+    (t/async done
+      (run-steps! done
+        (fn []
+          (toast/clear! mgr)
+          (unmount!))
+        [(fn []
+           ;; Open parent Dialog
+           (.click (q "[data-test='open-dlg']"))
+           (wait-ms 80))
+
+         (fn []
+           (is (some? (q "[data-test='dlg-content']")) "Dialog mounted")
+           (is (= "dialog" (.getAttribute (q "[data-test='dlg-content']") "role")))
+           ;; Open 100-item Combobox inside Dialog
+           (.click (q "[data-test='combo-trig']"))
+           (wait-ms 80))
+
+         (fn []
+           (let [^js inp (q "[data-test='combo-inp']")
+                 renders-before (:renders @refs-atom)
+                 store-renders-before (store/store-renders (:store (:combo @refs-atom)))]
+             (is (some? inp) "Combobox mounted inside Dialog")
+             ;; Arrow down 3 times -> live :highlighted updates with ZERO component or store re-renders!
+             (dispatch-key! inp "ArrowDown")
+             (dispatch-key! inp "ArrowDown")
+             (dispatch-key! inp "ArrowDown")
+             (is (= renders-before (:renders @refs-atom))
+                 "Arrowing through 100-item Combobox caused 0 Grove component re-renders")
+             (is (= store-renders-before (store/store-renders (:store (:combo @refs-atom))))
+                 ":highlighted is :live-only (0 store render bumps)")
+             ;; Escape closes ONLY Combobox
+             (dispatch-key! inp "Escape")
+             (wait-ms 80)))
+
+         (fn []
+           (is (nil? (q "[data-test='combo-content']")) "Combobox closed on Escape")
+           (is (some? (q "[data-test='dlg-content']")) "Parent Dialog stayed open")
+           ;; Trigger toast and open nested Alert Dialog
+           (toast/add! mgr {:title "Modal-safe Toast" :tone :success})
+           (.click (q "[data-test='open-alert']"))
+           (wait-ms 80))
+
+         (fn []
+           (let [^js alert-el (q "[data-test='alert-content']")
+                 ^js toast-vp (q "[data-test='toast-vp']")]
+             (is (some? alert-el) "Nested Alert Dialog mounted")
+             (is (= "alertdialog" (.getAttribute alert-el "role")))
+             (is (= 2 (count (layers/active-layers))) "2 active modal layers")
+             (is (or (not (fn? (.-matches toast-vp)))
+                     (.matches toast-vp ":popover-open"))
+                 "Persistent toast viewport remains in Top Layer above nested alert dialog")
+             ;; Escape #1 closes ONLY Alert Dialog
+             (dispatch-key! js/document "Escape")
+             (wait-ms 80)))
+
+         (fn []
+           (is (nil? (q "[data-test='alert-content']")) "Alert Dialog closed")
+           (is (some? (q "[data-test='dlg-content']")) "Parent Dialog still open")
+           ;; Escape #2 closes Dialog
+           (dispatch-key! js/document "Escape")
+           (wait-ms 80))
+
+         (fn []
+           (is (zero? (count (layers/active-layers))) "0 active layers after closing all dialogs"))]))))
+
+(defc ui-virtual-anchor-popover-harness [ctrl-ref]
+  (ref pop (ui/use popover/primitive {:anchor {:x 120 :y 80 :width 40 :height 20}}))
+  (bind _ (reset! ctrl-ref pop))
+  (render
+    (<< [:div
+         (ui/when-present [pop :content]
+           (<< [:div {:data-test "pop-content"
+                      :style {:width "160px" :height "80px"}
+                      :ui/part [pop :content]}
+                [:div {:data-test "pop-arrow" :ui/part [pop :arrow]}]
+                "Anchored content"]))])))
+
+(deftest popover-virtual-anchor-and-arrow-test
+  (let [ctrl-ref (atom nil)
+        {:keys [q unmount!]} (mount-test! (ui-virtual-anchor-popover-harness ctrl-ref))]
+    (t/async done
+      (run-steps! done unmount!
+        [(fn []
+           (ui/open! @ctrl-ref)
+           (wait-ms 50))
+
+         (fn []
+           (let [^js content (q "[data-test='pop-content']")
+                 ^js arrow (q "[data-test='pop-arrow']")]
+             (is (some? content))
+             (is (some? arrow))
+             (is (= "fixed" (.. content -style -position)))
+             (is (= "120px" (.. content -style -left)))
+             (is (= "106px" (.. content -style -top)))
+             (is (= "bottom" (.getAttribute content "data-side")))
+             (is (= "start" (.getAttribute content "data-align")))
+             (is (= "20px" (.. content -style (getPropertyValue "--arrow-offset"))))
+             ;; Arrow mirrors placement attributes and --arrow-offset
+             (is (= "true" (.getAttribute arrow "aria-hidden")))
+             (is (= "bottom" (.getAttribute arrow "data-side")))
+             (is (= "start" (.getAttribute arrow "data-align")))
+             (is (= "20px" (.. arrow -style (getPropertyValue "--arrow-offset"))))))]))))
+
+(defc ui-popover-anchor-focus-harness [log-ref refs-atom]
+  (ref pop-hide (ui/use popover/primitive))
+  (ref pop-ret (ui/use popover/primitive {:close-on-anchor-hidden? false}))
+  (event ::popover/open-change [_ {:keys [value reason]} ctrl]
+    (when (identical? ctrl pop-hide)
+      (swap! log-ref conj [value reason])))
+  (bind _ (swap! refs-atom assoc :pop-hide pop-hide :pop-ret pop-ret))
+  (render
+    (<< [:div
+         [:button {:data-test "hide-trig" :ui/part [pop-hide :trigger]} "Hide Trigger"]
+         (ui/when-present [pop-hide :content]
+           (<< [:div {:data-test "hide-content" :ui/part [pop-hide :content]}
+                [:button {:data-test "hide-inner"} "Inside"]]))
+
+         [:button {:data-test "fallback-btn"} "Fallback"]
+         [:button {:data-test "ret-trig" :ui/part [pop-ret :trigger]} "Return Trigger"]
+         (ui/when-present [pop-ret :content]
+           (<< [:div {:data-test "ret-content" :ui/part [pop-ret :content]}
+                [:button {:data-test "ret-inner"} "Inner"]]))])))
+
+(deftest popover-hidden-anchor-auto-dismiss-and-return-focus-test
+  (let [log-ref (atom [])
+        refs-atom (atom {})
+        {:keys [q unmount!]} (mount-test! (ui-popover-anchor-focus-harness log-ref refs-atom))]
+    (t/async done
+      (run-steps! done unmount!
+        [(fn []
+           ;; 1. Open popover, then hide trigger and trigger resize -> dismisses with :anchor-hidden
+           (.click (q "[data-test='hide-trig']"))
+           (wait-ms 50))
+
+         (fn []
+           (is (true? (ui/open? (:pop-hide @refs-atom))))
+           (let [^js trig (q "[data-test='hide-trig']")]
+             (set! (.. trig -style -display) "none")
+             (.dispatchEvent js/window (js/Event. "resize")))
+           (wait-ms 60))
+
+         (fn []
+           (is (false? (ui/open? (:pop-hide @refs-atom)))
+               "hiding trigger + resize dismisses popover")
+           (is (some #(= [false :anchor-hidden] %) @log-ref)
+               "dismissal reports :reason :anchor-hidden")
+
+           ;; 2. return-focus! skips disabled trigger and falls back to previous usable element
+           (let [^js fb (q "[data-test='fallback-btn']")]
+             (.focus fb)
+             (is (identical? fb (dom/active-element)))
+             (ui/open! (:pop-ret @refs-atom))
+             (wait-ms 50)))
+
+         (fn []
+           (let [^js inner (q "[data-test='ret-inner']")
+                 ^js trig (q "[data-test='ret-trig']")]
+             (is (identical? inner (dom/active-element)) "initial focus moved inside popover")
+             (set! (.-disabled trig) true)
+             (dispatch-key! inner "Escape")
+             (wait-ms 50)))
+
+         (fn []
+           (let [^js fb (q "[data-test='fallback-btn']")
+                 ^js trig (q "[data-test='ret-trig']")]
+             (is (identical? fb (dom/active-element))
+                 "return-focus! skipped disabled trigger and focused usable fallback")
+             (is (not (identical? trig (dom/active-element))))
+             ;; 3. return-focus! also skips hidden trigger
+             (set! (.-disabled trig) false)
+             (.focus fb)
+             (ui/open! (:pop-ret @refs-atom))
+             (wait-ms 50)))
+
+         (fn []
+           (let [^js inner (q "[data-test='ret-inner']")
+                 ^js trig (q "[data-test='ret-trig']")]
+             (is (identical? inner (dom/active-element)))
+             (set! (.. trig -style -display) "none")
+             (dispatch-key! inner "Escape")
+             (wait-ms 50)))
+
+         (fn []
+           (let [^js fb (q "[data-test='fallback-btn']")]
+             (is (identical? fb (dom/active-element))
+                 "return-focus! skipped hidden trigger and focused usable fallback")))]))))
+
+(defc ui-drawer-regression-harness [log-ref refs-atom]
+  (ref rtl-drawer (ui/use dialog/drawer-primitive {:side :start}))
+  (ref swipe-drawer (ui/use dialog/drawer-primitive {:side :right}))
+  (ref locked-drawer (ui/use dialog/drawer-primitive {:side :right :dismissible? false}))
+  (event ::dialog/open-change [_ {:keys [value reason]} ctrl]
+    (let [who (cond
+                (identical? ctrl rtl-drawer) :rtl
+                (identical? ctrl swipe-drawer) :swipe
+                (identical? ctrl locked-drawer) :locked
+                :else :other)]
+      (swap! log-ref conj [:open-change who value reason])))
+  (event ::dialog/dismiss-attempt [_ {:keys [reason]} ctrl]
+    (let [who (if (identical? ctrl locked-drawer) :locked :other)]
+      (swap! log-ref conj [:dismiss-attempt who reason])))
+  (bind _ (swap! refs-atom assoc :rtl rtl-drawer :swipe swipe-drawer :locked locked-drawer))
+  (render
+    (<< [:div
+         [:div {:dir "rtl"}
+          (ui/when-present [rtl-drawer :content]
+            (<< [:div {:data-test "rtl-content"
+                       :style {:width "200px" :height "240px"}
+                       :ui/part [rtl-drawer :content]}
+                 [:h2 {:ui/part [rtl-drawer :title]} "RTL Drawer"]]))]
+
+         (ui/when-present [swipe-drawer :content]
+           (<< [:div {:data-test "swipe-content"
+                      :style {:width "200px" :height "240px"}
+                      :ui/part [swipe-drawer :content]}
+                [:h2 {:ui/part [swipe-drawer :title]} "Swipe Drawer"]
+                [:div {:data-test "no-drag" :data-drawer-no-drag ""} "Ignore Drag"]]))
+
+         (ui/when-present [locked-drawer :content]
+           (<< [:div {:data-test "locked-content"
+                      :style {:width "200px" :height "240px"}
+                      :ui/part [locked-drawer :content]}
+                [:h2 {:ui/part [locked-drawer :title]} "Locked Drawer"]]))])))
+
+(deftest drawer-rtl-side-and-swipe-to-dismiss-test
+  (let [log-ref (atom [])
+        refs-atom (atom {})
+        {:keys [q unmount!]} (mount-test! (ui-drawer-regression-harness log-ref refs-atom))]
+    (t/async done
+      (run-steps! done unmount!
+        [(fn []
+           ;; 1. RTL logical :side :start resolves to physical "right" inside dir="rtl"
+           (ui/open! (:rtl @refs-atom))
+           (wait-ms 50))
+
+         (fn []
+           (let [^js rtl-el (q "[data-test='rtl-content']")]
+             (is (some? rtl-el))
+             (is (= "right" (.getAttribute rtl-el "data-side"))
+                 "logical :side :start resolves to physical right in dir=rtl")
+             (ui/close! (:rtl @refs-atom))
+             (wait-ms 50)))
+
+         (fn []
+           ;; 2. Open dismissible swipe drawer
+           (reset! log-ref [])
+           (ui/open! (:swipe @refs-atom))
+           (wait-ms 50))
+
+         (fn []
+           (let [^js sw-el (q "[data-test='swipe-content']")
+                 ^js no-drag (q "[data-test='no-drag']")]
+             (is (some? sw-el))
+             (is (= "right" (.getAttribute sw-el "data-side")))
+             ;; Child with [data-drawer-no-drag] suppresses swipe
+             (dispatch-pointer! no-drag "pointerdown"
+               {:client-x 100 :client-y 100 :button 0 :buttons 1 :pointer-id 41 :pointer-type "touch"})
+             (dispatch-pointer! js/window "pointermove"
+               {:client-x 240 :client-y 100 :buttons 1 :pointer-id 41 :pointer-type "touch"})
+             (is (not (.hasAttribute sw-el "data-swiping"))
+                 "[data-drawer-no-drag] suppresses swipe tracking")
+             (dispatch-pointer! js/window "pointerup"
+               {:client-x 240 :client-y 100 :buttons 0 :pointer-id 41 :pointer-type "touch"})
+             (is (true? (ui/open? (:swipe @refs-atom)))
+                 "drawer stays open when swiping on [data-drawer-no-drag]")
+
+             ;; Swipe past threshold on drawer content closes with :reason :swipe
+             (reset! log-ref [])
+             (dispatch-pointer! sw-el "pointerdown"
+               {:client-x 100 :client-y 100 :button 0 :buttons 1 :pointer-id 42 :pointer-type "touch"})
+             (dispatch-pointer! js/window "pointermove"
+               {:client-x 120 :client-y 100 :buttons 1 :pointer-id 42 :pointer-type "touch"})
+             (is (.hasAttribute sw-el "data-swiping") "active swipe sets data-swiping")
+             (dispatch-pointer! js/window "pointermove"
+               {:client-x 230 :client-y 100 :buttons 1 :pointer-id 42 :pointer-type "touch"})
+             (dispatch-pointer! js/window "pointerup"
+               {:client-x 230 :client-y 100 :buttons 0 :pointer-id 42 :pointer-type "touch"})
+             (is (false? (ui/open? (:swipe @refs-atom))) "swipe past threshold closed drawer")
+             (is (= [[:open-change :swipe false :swipe]] @log-ref))
+             (wait-ms 50)))
+
+         (fn []
+           ;; 3. Non-dismissible drawer (:dismissible? false) emits dismiss-attempt with :reason :swipe and stays open
+           (reset! log-ref [])
+           (ui/open! (:locked @refs-atom))
+           (wait-ms 50))
+
+         (fn []
+           (let [^js lk-el (q "[data-test='locked-content']")]
+             (is (some? lk-el))
+             (reset! log-ref [])
+             (dispatch-pointer! lk-el "pointerdown"
+               {:client-x 100 :client-y 100 :button 0 :buttons 1 :pointer-id 43 :pointer-type "touch"})
+             (dispatch-pointer! js/window "pointermove"
+               {:client-x 120 :client-y 100 :buttons 1 :pointer-id 43 :pointer-type "touch"})
+             (dispatch-pointer! js/window "pointermove"
+               {:client-x 230 :client-y 100 :buttons 1 :pointer-id 43 :pointer-type "touch"})
+             (dispatch-pointer! js/window "pointerup"
+               {:client-x 230 :client-y 100 :buttons 0 :pointer-id 43 :pointer-type "touch"})
+             (is (true? (ui/open? (:locked @refs-atom))) ":dismissible? false keeps drawer open")
+             (is (= [[:dismiss-attempt :locked :swipe]] @log-ref)
+                 ":dismissible? false emits dismiss-attempt with :reason :swipe")
+             (ui/close! (:locked @refs-atom))
+             (wait-ms 50)))]))))
+
+(defc ui-tooltip-regression-harness [refs-atom]
+  (ref tip1 (ui/use popover/tooltip-primitive {:delay 15 :close-delay 15}))
+  (ref tip2 (ui/use popover/tooltip-primitive {:delay 15 :close-delay 15 :close-on-press? false}))
+  (bind _ (swap! refs-atom assoc :tip1 tip1 :tip2 tip2))
+  (render
+    (<< [:div {:style {:padding-top "120px" :padding-left "200px"}}
+         [:button {:data-test "tip1-trig" :ui/part [tip1 :trigger]} "Tip 1"]
+         (ui/when-present [tip1 :content]
+           (<< [:div {:data-test "tip1-content"
+                      :style {:width "80px" :height "28px"}
+                      :ui/part [tip1 :content]}
+                "Tip 1 body"]))
+
+         [:button {:data-test "tip2-trig" :ui/part [tip2 :trigger]} "Tip 2"]
+         (ui/when-present [tip2 :content]
+           (<< [:div {:data-test "tip2-content"
+                      :style {:width "80px" :height "28px"}
+                      :ui/part [tip2 :content]}
+                "Tip 2 body"]))])))
+
+(deftest tooltip-defaults-touch-ignore-and-press-close-test
+  (let [refs-atom (atom {})
+        {:keys [q unmount!]} (mount-test! (ui-tooltip-regression-harness refs-atom))]
+    (t/async done
+      (run-steps! done unmount!
+        [(fn []
+           ;; 1. Touch pointerenter must be ignored
+           (dispatch-pointer! (q "[data-test='tip1-trig']") "pointerenter" {:pointer-type "touch"})
+           (wait-ms 50))
+
+         (fn []
+           (is (false? (ui/open? (:tip1 @refs-atom))) "tooltip ignores pointerenter with pointerType=touch")
+           (is (nil? (q "[data-test='tip1-content']")))
+           ;; 2. Mouse pointerenter opens tooltip with defaults data-side="top" / data-align="center"
+           (dispatch-pointer! (q "[data-test='tip1-trig']") "pointerenter" {:pointer-type "mouse"})
+           (wait-ms 50))
+
+         (fn []
+           (let [^js content (q "[data-test='tip1-content']")]
+             (is (true? (ui/open? (:tip1 @refs-atom))))
+             (is (some? content))
+             (is (= "tooltip" (.getAttribute content "role")))
+             (is (= "top" (.getAttribute content "data-side"))
+                 "tooltip defaults to data-side=top")
+             (is (= "center" (.getAttribute content "data-align"))
+                 "tooltip defaults to data-align=center")
+             ;; 3. Clicking trigger closes tooltip by default
+             (.click (q "[data-test='tip1-trig']"))
+             (wait-ms 40)))
+
+         (fn []
+           (is (false? (ui/open? (:tip1 @refs-atom))) "clicking trigger closes tooltip")
+           ;; 4. :close-on-press? false keeps tooltip open on trigger click
+           (dispatch-pointer! (q "[data-test='tip2-trig']") "pointerenter" {:pointer-type "mouse"})
+           (wait-ms 50))
+
+         (fn []
+           (is (true? (ui/open? (:tip2 @refs-atom))))
+           (.click (q "[data-test='tip2-trig']"))
+           (wait-ms 30))
+
+         (fn []
+           (is (true? (ui/open? (:tip2 @refs-atom)))
+               ":close-on-press? false keeps tooltip open when trigger is clicked"))]))))
+
+(defc ui-toast-regression-harness [^:stable toast-mgr]
+  (ref vp (ui/use toast/viewport-primitive {:manager toast-mgr}))
+  (bind toasts (sg/watch toast-mgr))
+  (render
+    (<< [:div
+         [:button {:data-test "outside-focus"} "Outside"]
+         [:div {:data-test "toast-vp" :ui/part [vp :viewport]}
+          (sg/each toasts :id [{:keys [id title tone]}]
+            (<< [:div {:data-test (str "toast-" id)
+                       :ui/part [vp :item {:id id :tone tone}]}
+                 [:span title]
+                 [:button {:data-test (str "toast-btn-" id)} "Focus"]]))]])))
+
+(deftest toast-eviction-focus-pause-and-urgent-tone-test
+  (let [mgr (toast/create-toast-manager {:limit 2 :default-duration 5000})
+        state-box (atom {})
+        {:keys [q unmount!]} (mount-test! (ui-toast-regression-harness mgr))]
+    (t/async done
+      (run-steps! done
+        (fn []
+          (toast/clear! mgr)
+          (unmount!))
+        [(fn []
+           ;; 1. :limit eviction cancels evicted toast timer
+           (toast/add! mgr {:id "t1" :title "Old" :duration 60})
+           (toast/add! mgr {:id "t2" :title "Mid" :duration 5000})
+           (toast/add! mgr {:id "t3" :title "New" :duration 5000})
+           (is (= ["t2" "t3"] (mapv :id @mgr)) ":limit 2 evicted oldest toast t1")
+           (is (nil? (toast/remaining-ms mgr "t1")) "evicted toast timer metadata cleared")
+           ;; Re-add t1 with long duration; if old 60ms timer had survived, it would dismiss t1
+           (toast/add! mgr {:id "t1" :title "Readded" :duration 5000})
+           (wait-ms 95))
+
+         (fn []
+           (is (some #(= "t1" (:id %)) @mgr)
+               "evicted toast's old timer was canceled and did not dismiss re-added toast")
+
+           ;; 2. :tone :danger gets role="alert" + aria-live="assertive", normal gets role="status" + aria-live="polite"
+           (toast/clear! mgr)
+           (toast/add! mgr {:id "urg" :title "Fault" :tone :danger :duration 5000})
+           (toast/add! mgr {:id "norm" :title "Saved" :tone :info :duration 5000})
+           (wait-ms 30))
+
+         (fn []
+           (let [^js urg (q "[data-test='toast-urg']")
+                 ^js norm (q "[data-test='toast-norm']")]
+             (is (some? urg))
+             (is (some? norm))
+             (is (= "alert" (.getAttribute urg "role")))
+             (is (= "assertive" (.getAttribute urg "aria-live")))
+             (is (= "status" (.getAttribute norm "role")))
+             (is (= "polite" (.getAttribute norm "aria-live")))
+
+             ;; 3. Pause on :focusin / resume on :focusout preserves remaining ms (doesn't reset to 2000ms)
+             (toast/clear! mgr)
+             (toast/add! mgr {:id "p1" :title "Pausable" :duration 700})
+             (wait-ms 220)))
+
+         (fn []
+           (let [^js vp (q "[data-test='toast-vp']")
+                 ^js inner-btn (q "[data-test='toast-btn-p1']")]
+             (is (some? inner-btn))
+             (dispatch-focus-event! inner-btn "focusin" nil)
+             (is (.hasAttribute vp "data-paused") "focusin pauses toast viewport")
+             (let [rem-paused (toast/remaining-ms mgr "p1")]
+               (is (and (number? rem-paused) (< rem-paused 600) (> rem-paused 120))
+                   (str "paused remaining-ms should reflect elapsed time, got: " rem-paused))
+               (swap! state-box assoc :rem-paused rem-paused))
+             (wait-ms 180)))
+
+         (fn []
+           (let [^js vp (q "[data-test='toast-vp']")
+                 ^js out-btn (q "[data-test='outside-focus']")
+                 rem-paused (:rem-paused @state-box)]
+             (is (= ["p1"] (mapv :id @mgr)) "toast stayed alive while paused")
+             (is (= rem-paused (toast/remaining-ms mgr "p1"))
+                 "remaining-ms stayed frozen during pause")
+             (dispatch-focus-event! vp "focusout" out-btn)
+             (is (not (.hasAttribute vp "data-paused")) "focusout outside viewport resumes timers")
+             (let [rem-resumed (toast/remaining-ms mgr "p1")]
+               (is (and (number? rem-resumed)
+                        (<= rem-resumed (+ (max 250 rem-paused) 40))
+                        (< rem-resumed 600))
+                   (str "resumed remaining-ms preserved instead of resetting to 2000ms, got: " rem-resumed))
+               (wait-ms (+ (max 250 rem-paused) 140)))))
+
+         (fn []
+           (is (empty? @mgr) "toast auto-dismissed after preserved remaining duration elapsed"))]))))

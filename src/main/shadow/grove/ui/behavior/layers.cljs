@@ -7,7 +7,8 @@
    - WAAPI `animate-in!` / `animate-out!` / `animate-out-together!` + collapsible `bind-panel!`."
   (:require
     [shadow.grove.ui.dom :as dom]
-    [shadow.grove.ui.math :as math]))
+    [shadow.grove.ui.math :as math]
+    [shadow.grove.ui.store :as store]))
 
 ;; ============================================================================
 ;; 1. Document Overlay Layer Stack
@@ -203,6 +204,54 @@
                       (assoc r1 :stop-listeners nil))
                   r1))))
           (when-let [f @stop-fn] (f)))))))
+
+(defn dismissal?
+  "True when `reason` is a dismissal reason (`:escape-key`, `:outside-press`, etc.)."
+  [reason]
+  (store/dismissal? reason))
+
+(defn bind-layer!
+  "Registers `el` on the shared overlay stack so Escape, outside-press, and optional
+   window blur call `(on-dismiss reason event)`.
+   Options:
+     :on-dismiss    - (fn [reason event]) where reason is :escape-key | :outside-press | :window-blur
+     :contains?     - optional (fn [target-node] bool) for additional inside elements (e.g. trigger)
+     :modal?        - when true, blocks outside presses from reaching the page (default false)
+     :top-layer?    - when true, promotes `el` into browser Top Layer via `popover=\"manual\"` (default false)
+     :close-on-blur? - when true, dismisses on window blur (default false)"
+  [^js el {:keys [on-dismiss contains? modal? top-layer? close-on-blur?]}]
+  (let [active? (volatile! true)
+        top? (boolean (and top-layer? (dom/supports-top-layer?)))
+        layer {:el el
+               :component :layer
+               :modal? (boolean modal?)
+               :active? (fn [] @active?)
+               :contains? (fn [^js target]
+                            (boolean (or (dom/composed-contains? el target)
+                                         (and (fn? contains?) (contains? target)))))
+               :on-escape (fn [^js e]
+                            (.preventDefault e)
+                            (when on-dismiss (on-dismiss :escape-key e)))
+               :on-outside-press (fn [^js e]
+                                   (when on-dismiss (on-dismiss :outside-press e)))
+               :on-blur (fn [^js e]
+                          (when (and close-on-blur? on-dismiss)
+                            (on-dismiss :window-blur e)))}]
+    (when top?
+      (.setAttribute el "popover" "manual")
+      (try
+        (when-not (.matches el ":popover-open")
+          (.showPopover el))
+        (catch :default _)))
+    (let [pop! (push-layer! layer)]
+      (fn []
+        (vreset! active? false)
+        (pop!)
+        (when top?
+          (try
+            (when (.matches el ":popover-open")
+              (.hidePopover el))
+            (catch :default _)))))))
 
 (defn raise-persistent-layers!
   "Re-shows connected persistent top-layer elements (e.g. Toasts) so they always render above new popovers."
@@ -597,6 +646,47 @@
                     valid)]
         (fn []
           (doseq [s stops] (s)))))))
+
+(defn supports-hidden-until-found?
+  "True when the browser supports `hidden=\"until-found\"` and the `beforematch` event."
+  []
+  (boolean (and (exists? js/document)
+                (.-body js/document)
+                (js-in "onbeforematch" (.-body js/document)))))
+
+(defn hidden-attrs
+  "Returns `{:hidden ...}` visibility attribute map for a collapsible panel.
+   When `shown?` is true, `{:hidden nil}`; otherwise `\"until-found\"` when `findable?` or `\"\"`."
+  [shown? findable?]
+  {:hidden (cond
+             shown? nil
+             findable? "until-found"
+             :else "")})
+
+(defn bind-findable!
+  "Keeps `hidden=\"until-found\"` synced on `el` and listens for `beforematch` to reveal it.
+   `panel`: {:shown? (fn [] bool) :findable? (fn [] bool) :reveal! (fn [ev])}.
+   Returns a cleanup function with a `.check` method (or call `check-findable!`)."
+  [^js el {:keys [shown? findable? reveal!]}]
+  (let [keep! (fn []
+                (when-not (shown?)
+                  (let [cur (.getAttribute el "hidden")]
+                    (if (findable?)
+                      (when (not= cur "until-found")
+                        (.setAttribute el "hidden" "until-found"))
+                      (when (= cur "until-found")
+                        (.setAttribute el "hidden" ""))))))
+        ^js obs (when (exists? js/MutationObserver)
+                  (let [o (js/MutationObserver. (fn [_] (keep!)))]
+                    (.observe o el #js {:attributes true :attributeFilter #js ["hidden"]})
+                    o))
+        off-match (dom/on el "beforematch" (fn [^js e] (when reveal! (reveal! e))) nil)
+        cleanup (fn []
+                  (when obs (.disconnect obs))
+                  (when off-match (off-match)))]
+    (keep!)
+    (set! (.-check cleanup) keep!)
+    cleanup))
 
 (defn bind-panel!
   "Measures and animates a collapsible panel using `--panel-height` and `--panel-width`

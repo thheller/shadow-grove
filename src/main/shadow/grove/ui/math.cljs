@@ -119,6 +119,18 @@
         decs (max (decimal-places step) (decimal-places lo))]
     (clamp (round-to snapped decs) lo hi)))
 
+(defn on-grid
+  "Snaps `v` to a grid anchored at `lo` with spacing `step` using `round-fn` (default `js/Math.round`)."
+  ([v lo step] (on-grid v lo step js/Math.round))
+  ([v lo step round-fn]
+   (let [step (double (or step 0))]
+     (if-not (pos? step)
+       (double v)
+       (let [base (if (js/Number.isFinite (double lo)) (double lo) 0.0)
+             cnt (js/Number (.toPrecision (/ (- (double v) base) step) 15))
+             decs (max (decimal-places step) (decimal-places base))]
+         (round-to (+ base (* (round-fn cnt) step)) decs))))))
+
 (defn value->percent
   "Converts a numeric value within [lo, hi] to a percentage in [0, 100]."
   [v lo hi]

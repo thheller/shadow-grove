@@ -80,7 +80,7 @@
   :node-test
   {:target :node-test
    :output-to "out/node-test/test.js"
-   :ns-regexp "^shadow\\.(?!.*\\.browser-test$).+-test$"}
+   :ns-regexp "^shadow\\.(?!.*[-.]browser-test$).+-test$"}
 
   :bench-db
   {:target :node-script
