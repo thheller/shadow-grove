@@ -3,6 +3,7 @@
    shortcuts, input history, and `bind-hold!`."
   (:require
     [cljs.test :as t :refer (deftest is)]
+    [shadow.arborist.dom-scheduler :as ds]
     [shadow.grove :as sg :refer (defc deftx <<)]
     [shadow.grove.ui.test-helpers :refer (wait-ms mount-test! run-steps! dispatch-key! dispatch-focus-event! dispatch-pointer!)]
     [shadow.grove.ui.behavior.focus :as focus]
@@ -307,3 +308,51 @@
            (.dispatchEvent js/document.body
              (js/KeyboardEvent. "keydown" #js {:key "p" :code "KeyP" :ctrlKey true :bubbles true :cancelable true}))
            (is (= 11 @ev-log) "destroyed component shortcut no longer fires"))]))))
+
+(deftest bind-indicator-batches-reads-before-writes-via-dom-scheduler-test
+  (t/async done
+    (let [^js host (js/document.createElement "div")
+          log (atom [])
+          make-strip (fn [tag]
+                       (let [^js lst (js/document.createElement "div")
+                             ^js item (js/document.createElement "button")
+                             ^js ind (js/document.createElement "span")
+                             orig-rect (.bind (.-getBoundingClientRect item) item)
+                             orig-set-prop (.bind (.. ind -style -setProperty) (.-style ind))]
+                         (set! (.. lst -style -display) "flex")
+                         (set! (.. lst -style -position) "relative")
+                         (set! (.. item -style -width) "80px")
+                         (set! (.. item -style -height) "30px")
+                         (set! (.-getBoundingClientRect item)
+                           (fn []
+                             (swap! log conj [:read tag])
+                             (orig-rect)))
+                         (set! (.. ind -style -setProperty)
+                           (fn [k v]
+                             (when (= k "--indicator-left")
+                               (swap! log conj [:write tag]))
+                             (orig-set-prop k v)))
+                         (.append lst ind item)
+                         (.append host lst)
+                         {:list lst :item item :ind ind}))
+          s1 (make-strip :a)
+          s2 (make-strip :b)]
+      (.append (.-body js/document) host)
+      (let [u1 (roving/bind-indicator! (:ind s1) {:list-el #(:list s1) :active-el #(:item s1)})
+            u2 (roving/bind-indicator! (:ind s2) {:list-el #(:list s2) :active-el #(:item s2)})]
+        (ds/after!
+          (try
+            (is (= [[:read :a] [:read :b] [:write :a] [:write :b]] @log)
+                "all indicator box reads run before any indicator style writes")
+            (is (.hasAttribute (:ind s1) "data-visible"))
+            (is (.hasAttribute (:ind s2) "data-visible"))
+            ;; Hiding a list (0x0 box) preserves the previous indicator styles instead of clearing them
+            (let [prev-w (.. ^js (:ind s1) -style (getPropertyValue "--indicator-width"))]
+              (set! (.. ^js (:list s1) -style -display) "none")
+              (is (= :hidden (roving/measure-relative-box (:item s1) (:list s1))))
+              (is (= prev-w (.. ^js (:ind s1) -style (getPropertyValue "--indicator-width")))))
+            (finally
+              (u1)
+              (u2)
+              (.remove host)
+              (done))))))))

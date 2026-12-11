@@ -20,6 +20,7 @@
              :on {:keydown (fn [ev {:keys [api el]}] (p/-roving-keydown api ev el))}
              :bind (fn [el {:keys [api] :as part}] (p/-roving-bind api el part))}}"
   (:require
+    [shadow.arborist.dom-scheduler :as ds]
     [shadow.cljs.modern :as modern]
     [shadow.grove.ui.dom :as dom]
     [shadow.grove.ui.math :as math]
@@ -272,23 +273,33 @@
         (< (.-left to-rect) (.-left from-rect)) :left
         :else :none))))
 
-(defn measure-relative-box [^js item-el ^js list-el]
-  (when (and item-el list-el (.-isConnected item-el) (.-isConnected list-el))
-    (let [^js ir (.getBoundingClientRect item-el)
-          ^js lr (.getBoundingClientRect list-el)
-          left (+ (- (.-left ir) (.-left lr)) (.-scrollLeft list-el) (- (.-clientLeft list-el)))
-          top (+ (- (.-top ir) (.-top lr)) (.-scrollTop list-el) (- (.-clientTop list-el)))]
-      {:left left
-       :top top
-       :width (.-width ir)
-       :height (.-height ir)})))
+(defn measure-relative-box
+  "Measures `item-el` relative to `list-el` (accounting for scroll offset and border).
+   Returns `:hidden` when `list-el` is hidden (0x0 box), `nil` when `item-el`/`list-el` is missing,
+   or `{:left :top :width :height}`."
+  [^js item-el ^js list-el]
+  (when (and list-el (.-isConnected list-el))
+    (let [^js lr (.getBoundingClientRect list-el)]
+      (if (and (zero? (.-width lr)) (zero? (.-height lr)))
+        :hidden
+        (when (and item-el (.-isConnected item-el))
+          (let [^js ir (.getBoundingClientRect item-el)
+                left (+ (- (.-left ir) (.-left lr)) (.-scrollLeft list-el) (- (.-clientLeft list-el)))
+                top (+ (- (.-top ir) (.-top lr)) (.-scrollTop list-el) (- (.-clientTop list-el)))]
+            {:left left
+             :top top
+             :width (.-width ir)
+             :height (.-height ir)}))))))
 
 (defn bind-indicator!
   "Tracks an active element inside a list container and writes CSS custom properties
-   (--indicator-left, --indicator-top, --indicator-width, --indicator-height) plus data-visible."
+   (--indicator-left, --indicator-top, --indicator-width, --indicator-height) plus data-visible.
+   Batches layout reads ahead of style writes via `shadow.arborist.dom-scheduler`."
   [^js el {:keys [list-el active-el subscribe-fn prefix]
            :or {prefix "--indicator-"}}]
-  (let [observed-list (volatile! nil)
+  (let [active? (volatile! true)
+        pending? (volatile! false)
+        observed-list (volatile! nil)
         observed-active (volatile! nil)
         ro-ref (volatile! nil)
         sync-observers! (fn [^js cur-list ^js cur-active]
@@ -307,27 +318,37 @@
                                 (vreset! observed-active cur-active)
                                 (when (and cur-active (not (identical? cur-active cur-list)))
                                   (.observe ro cur-active))))))
-        write! (fn []
-                 (let [^js cur-active (active-el)
-                       ^js cur-list (list-el)
-                       box (measure-relative-box cur-active cur-list)]
-                   (sync-observers! cur-list cur-active)
-                   (if box
-                     (do
-                       (.. el -style (setProperty (str prefix "left") (str (.toFixed (:left box) 2) "px")))
-                       (.. el -style (setProperty (str prefix "top") (str (.toFixed (:top box) 2) "px")))
-                       (.. el -style (setProperty (str prefix "width") (str (.toFixed (:width box) 2) "px")))
-                       (.. el -style (setProperty (str prefix "height") (str (.toFixed (:height box) 2) "px")))
-                       (.setAttribute el "data-visible" ""))
-                     (.removeAttribute el "data-visible"))))
+        apply-box! (fn [box]
+                     (when (and @active? (not= box :hidden))
+                       (if box
+                         (do
+                           (.. el -style (setProperty (str prefix "left") (str (.toFixed (:left box) 2) "px")))
+                           (.. el -style (setProperty (str prefix "top") (str (.toFixed (:top box) 2) "px")))
+                           (.. el -style (setProperty (str prefix "width") (str (.toFixed (:width box) 2) "px")))
+                           (.. el -style (setProperty (str prefix "height") (str (.toFixed (:height box) 2) "px")))
+                           (.setAttribute el "data-visible" ""))
+                         (.removeAttribute el "data-visible"))))
+        schedule! (fn []
+                    (when (and @active? (not @pending?))
+                      (vreset! pending? true)
+                      (ds/read!
+                        (vreset! pending? false)
+                        (when @active?
+                          (let [^js cur-active (active-el)
+                                ^js cur-list (list-el)
+                                box (measure-relative-box cur-active cur-list)]
+                            (sync-observers! cur-list cur-active)
+                            (when (not= box :hidden)
+                              (ds/write!
+                                (apply-box! box))))))))
         ^js ro (when (exists? js/ResizeObserver)
-                 (js/ResizeObserver. (fn [_] (write!))))
+                 (js/ResizeObserver. (fn [_] (schedule!))))
         _ (vreset! ro-ref ro)
-        unsub (when subscribe-fn (subscribe-fn write!))
-        raf-id (js/requestAnimationFrame write!)]
+        unsub (when subscribe-fn (subscribe-fn schedule!))]
     (sync-observers! (list-el) (active-el))
+    (schedule!)
     (fn []
-      (js/cancelAnimationFrame raf-id)
+      (vreset! active? false)
       (when unsub (unsub))
       (vreset! observed-list nil)
       (vreset! observed-active nil)

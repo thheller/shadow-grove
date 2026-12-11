@@ -22,6 +22,7 @@
                                         stop-l (layers/bind-layer! el {:on-dismiss (fn [_ _] (close!))})]
                                     (fn [] (stop-p) (stop-l))))}}})"
   (:require
+    [shadow.arborist.dom-scheduler :as ds]
     [shadow.grove.runtime :as rt]
     [shadow.grove.ui.dom :as dom]
     [shadow.grove.ui.math :as math]
@@ -632,24 +633,36 @@
                            (let [cb (:on-anchor-hidden opts)]
                              (when (fn? cb)
                                (cb)))))
-        apply-rect! (fn [anchor-rect opts]
-                      (vreset! hidden-notified? false)
-                      (let [size {:width (.-offsetWidth el)
-                                  :height (.-offsetHeight el)}
-                            vp (visible-viewport)
-                            placement-opts (assoc opts :rtl? (dom/is-rtl? el))
-                            {:keys [x y side align available transform-origin arrow-offset]}
-                            (math/compute-placement anchor-rect size vp placement-opts)
-                            [ox oy] transform-origin
-                            dpr (or (.-devicePixelRatio js/window) 1)
-                            snap (fn [n] (/ (js/Math.round (* n dpr)) dpr))
-                            arrow-fn (:arrow-fn opts)
-                            arrow-el (or (when (fn? arrow-fn) (arrow-fn))
-                                         (:arrow-el opts))]
+        compute-plan (fn [anchor-rect opts]
+                       (vreset! hidden-notified? false)
+                       (let [size {:width (.-offsetWidth el)
+                                   :height (.-offsetHeight el)}
+                             vp (visible-viewport)
+                             placement-opts (assoc opts :rtl? (dom/is-rtl? el))
+                             {:keys [x y side align available transform-origin arrow-offset]}
+                             (math/compute-placement anchor-rect size vp placement-opts)
+                             [ox oy] transform-origin
+                             dpr (or (.-devicePixelRatio js/window) 1)
+                             snap (fn [n] (/ (js/Math.round (* n dpr)) dpr))
+                             arrow-fn (:arrow-fn opts)
+                             arrow-el (or (when (fn? arrow-fn) (arrow-fn))
+                                          (:arrow-el opts))]
+                         {:x (snap x)
+                          :y (snap y)
+                          :side side
+                          :align align
+                          :available available
+                          :anchor-rect anchor-rect
+                          :ox ox
+                          :oy oy
+                          :arrow-offset arrow-offset
+                          :arrow-el arrow-el}))
+        apply-plan! (fn [{:keys [x y side align available anchor-rect ox oy arrow-offset arrow-el]}]
+                      (when (and (not @stopped?) el (.-isConnected el))
                         (set! (.. el -style -position) "fixed")
                         (set! (.. el -style -margin) "0")
-                        (set! (.. el -style -left) (str (snap x) "px"))
-                        (set! (.. el -style -top) (str (snap y) "px"))
+                        (set! (.. el -style -left) (str x "px"))
+                        (set! (.. el -style -top) (str y "px"))
                         (.setAttribute el "data-side" (name side))
                         (.setAttribute el "data-align" (name align))
                         (.. el -style (setProperty "--available-width" (str (js/Math.floor (:width available)) "px")))
@@ -660,50 +673,57 @@
                         (.. el -style (setProperty "--arrow-offset" (str (js/Math.round arrow-offset) "px")))
                         (when arrow-el
                           (sync-arrow! arrow-el side align arrow-offset))))
-        update! (fn []
-                  (when (and (not @stopped?) el (.-isConnected el))
-                    (let [opts (read-opts)
-                          anchor (anchor-fn)]
-                      (cond
-                        (nil? anchor)
-                        (do
-                          (observe-anchor! nil)
-                          (when @saw-dom-anchor?
-                            (notify-hidden! opts)))
+        read-plan! (fn []
+                     (when (and (not @stopped?) el (.-isConnected el))
+                       (let [opts (read-opts)
+                             anchor (anchor-fn)]
+                         (cond
+                           (nil? anchor)
+                           (do
+                             (observe-anchor! nil)
+                             (when @saw-dom-anchor?
+                               (notify-hidden! opts))
+                             nil)
 
-                        (dom-element? anchor)
-                        (do
-                          (vreset! saw-dom-anchor? true)
-                          (observe-anchor! anchor)
-                          (if (dom-anchor-hidden? anchor)
-                            (notify-hidden! opts)
-                            (let [^js ar (.getBoundingClientRect ^js anchor)]
-                              (apply-rect! {:x (.-left ar)
-                                            :y (.-top ar)
-                                            :width (.-width ar)
-                                            :height (.-height ar)}
-                                opts))))
+                           (dom-element? anchor)
+                           (do
+                             (vreset! saw-dom-anchor? true)
+                             (observe-anchor! anchor)
+                             (if (dom-anchor-hidden? anchor)
+                               (do (notify-hidden! opts) nil)
+                               (let [^js ar (.getBoundingClientRect ^js anchor)]
+                                 (compute-plan {:x (.-left ar)
+                                                :y (.-top ar)
+                                                :width (.-width ar)
+                                                :height (.-height ar)}
+                                   opts))))
 
-                        :else
-                        (do
-                          (observe-anchor! nil)
-                          (when-let [vrect (virtual-anchor-rect anchor)]
-                            (apply-rect! vrect opts)))))))
-        pending-mt? (volatile! false)
+                           :else
+                           (do
+                             (observe-anchor! nil)
+                             (when-let [vrect (virtual-anchor-rect anchor)]
+                               (compute-plan vrect opts)))))))
+        update-now! (fn []
+                      (when-let [plan (read-plan!)]
+                        (apply-plan! plan)))
+        pending-ds? (volatile! false)
+        run-batched! (fn []
+                       (when (and (not @stopped?) (not @pending-ds?))
+                         (vreset! pending-ds? true)
+                         (ds/read!
+                           (vreset! pending-ds? false)
+                           (when-let [plan (read-plan!)]
+                             (ds/write!
+                               (apply-plan! plan))))))
         schedule! (fn []
-                    (when (and (not @stopped?) (zero? @raf-id) (not @pending-mt?))
+                    (when (and (not @stopped?) (zero? @raf-id) (not @pending-ds?))
                       (if (.-hidden js/document)
-                        (do
-                          (vreset! pending-mt? true)
-                          (js/queueMicrotask
-                            (fn []
-                              (vreset! pending-mt? false)
-                              (update!))))
+                        (run-batched!)
                         (vreset! raf-id
                           (js/requestAnimationFrame
                             (fn []
                               (vreset! raf-id 0)
-                              (update!)))))))
+                              (run-batched!)))))))
         ^js ro (when (exists? js/ResizeObserver)
                  (js/ResizeObserver. (fn [_] (schedule!))))
         off-scroll (dom/on js/window "scroll" (fn [_] (schedule!)) #js {:capture true :passive true})
@@ -713,7 +733,7 @@
     (when ro
       (vreset! ro-box ro)
       (.observe ro el))
-    (update!)
+    (update-now!)
     (schedule!)
     (fn []
       (vreset! stopped? true)

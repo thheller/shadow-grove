@@ -4,32 +4,59 @@
 ;; microtask based queue, maybe rAf?
 (def task-queue (js/Promise.resolve))
 
-(def scheduled? false)
-(def flushing? false)
+(def ^boolean scheduled? false)
+(def ^boolean flushing? false)
 
 (def read-tasks #js [])
 (def write-tasks #js [])
 (def update-tasks #js [])
 
-(defn run-tasks! [^js arr]
-  ;; (js/console.log "run-tasks!" (into [] arr))
+(declare maybe-schedule!)
+
+(defn- drain-fifo! [take-fn]
   (loop []
-    (when (pos? (alength arr))
-      (let [task (.pop arr)]
-        (task)
+    (let [^js batch (take-fn)]
+      (when (pos? (alength batch))
+        (let [n (alength batch)]
+          (loop [i 0]
+            (when (< i n)
+              (let [task (aget batch i)]
+                (when task (task)))
+              (recur (inc i)))))
         (recur)))))
+
+(defn- has-pending? []
+  (or (pos? (alength read-tasks))
+      (pos? (alength write-tasks))
+      (pos? (alength update-tasks))))
 
 (defn run-all! []
   (when-not flushing?
     (set! scheduled? false)
     (set! flushing? true)
-    (run-tasks! read-tasks)
-    (run-tasks! write-tasks)
-    (run-tasks! update-tasks)
-    (set! flushing? false)))
+    (try
+      (drain-fifo!
+        (fn []
+          (let [b read-tasks]
+            (set! read-tasks #js [])
+            b)))
+      (drain-fifo!
+        (fn []
+          (let [b write-tasks]
+            (set! write-tasks #js [])
+            b)))
+      (drain-fifo!
+        (fn []
+          (let [b update-tasks]
+            (set! update-tasks #js [])
+            b)))
+      (finally
+        (set! flushing? false)
+        (when (has-pending?)
+          (maybe-schedule!))))))
 
 (defn maybe-schedule! []
-  (when-not scheduled?
+  (when (and (not scheduled?) (not flushing?))
     (set! scheduled? true)
     (.then task-queue run-all!))
 
