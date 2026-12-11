@@ -445,7 +445,9 @@
                          (.focus-stop! ^ListboxRootController api)))
             :focusout (fn [^js e {:keys [api el]}]
                         (when-not (dom/composed-contains? el (.-relatedTarget e))
-                          (.on-root-focusout! ^ListboxRootController api)))}}
+                          (.on-root-focusout! ^ListboxRootController api)))}
+       :bind (fn [el _]
+               (dom/track-inline-modality! el))}
 
       :item
       {:role "option"

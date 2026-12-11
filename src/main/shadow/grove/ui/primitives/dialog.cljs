@@ -342,8 +342,11 @@
      :slots
      {:trigger (popup/popup-trigger-slot {:haspopup "dialog"})
       :backdrop (popup/popup-backdrop-slot)
+      :viewport (popup/popup-viewport-slot)
       :content (store/compose-slot
                  (popup/popup-content-slot {:role role-name :modal-attr? true})
+                 {:attrs (fn [state _]
+                           {:data-viewport (when (:viewport? state) "")})}
                  extra-content-slot)
       :title (popup/popup-title-slot)
       :description (popup/popup-description-slot)

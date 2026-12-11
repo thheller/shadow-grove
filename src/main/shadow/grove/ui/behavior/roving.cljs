@@ -22,6 +22,7 @@
   (:require
     [shadow.arborist.dom-scheduler :as ds]
     [shadow.cljs.modern :as modern]
+    [shadow.grove.ui.behavior.focus :as focus]
     [shadow.grove.ui.dom :as dom]
     [shadow.grove.ui.math :as math]
     [shadow.grove.ui.protocols :as p]
@@ -43,13 +44,17 @@
   (field focusable-fn)
   (field preferred-fn)
   (field move-fn)
+  (field reveal-fn)
   (field registered {})
   (field remembered nil)
   (field holder nil)
+  (field pending nil)
+  (field unwatch-move nil)
+  (field cancel-move nil)
   (field ^boolean moving? false)
 
   (constructor [this init-ctx opts]
-    (let [{:keys [key orientation loop? disabled? focusable? preferred? move]
+    (let [{:keys [key orientation loop? disabled? focusable? preferred? move reveal]
            :or {key :stop
                 orientation (constantly :horizontal)
                 loop? (constantly true)
@@ -68,15 +73,81 @@
       (set! focusable-fn focusable?)
       (set! preferred-fn preferred?)
       (set! move-fn move)
+      (set! reveal-fn reveal)
       (set! registered {})
+      (set! pending nil)
+      (set! unwatch-move nil)
+      (set! cancel-move nil)
       (let [unsub (store/store-subscribe st
                     (fn [{:keys [changed]}]
                       (when (and (not moving?) (not (contains? changed stop-key)))
                         (p/-roving-check! this)))
                     {})]
-        (on-destroy unsub))))
+        (on-destroy
+          (fn []
+            (.clear-move-wait! this)
+            (set! pending nil)
+            (unsub))))))
 
   Object
+  (clear-move-wait! [_]
+    (when unwatch-move
+      (let [u unwatch-move]
+        (set! unwatch-move nil)
+        (set! cancel-move nil)
+        (u))))
+
+  (focus-on! [_ ^js el]
+    (when el
+      (dom/move-focus! el {:prevent-scroll? false})
+      (identical? (dom/active-element) el)))
+
+  (focus-pending! [this]
+    (when-let [{:keys [key ^js from]} pending]
+      (when-let [item (some #(when (and (= (:key %) key) (.entry-focusable? this %)) %)
+                        (p/-roving-items this))]
+        (let [^js active (dom/active-element)
+              ^js doc (when (:el item) (.-ownerDocument (:el item)))
+              still-waiting? (or (nil? active)
+                                 (identical? active from)
+                                 (and doc (identical? active (.-body doc)))
+                                 (identical? active (:el item)))]
+          (.clear-move-wait! this)
+          (set! pending nil)
+          (when still-waiting?
+            (.set-stop! this key)
+            (dom/move-focus! (:el item) {:prevent-scroll? false}))))))
+
+  (move-to! [this item-key ^js from]
+    (let [mv {:key item-key :from from :late? false}
+          before remembered]
+      (.clear-move-wait! this)
+      (set! pending mv)
+      (when remember?
+        (set! remembered item-key))
+      (.set-stop! this item-key)
+      (when (fn? reveal-fn)
+        (reveal-fn item-key))
+      (js/setTimeout
+        (fn []
+          (.focus-pending! this)
+          (when (identical? pending mv)
+            (set! pending (assoc mv :late? true))
+            (when (= remembered item-key)
+              (set! remembered before))
+            (p/-roving-check! this)))
+        0)
+      (let [give-up! (fn [target _]
+                       (.clear-move-wait! this)
+                       (when (and pending (= (:key pending) item-key))
+                         (set! pending nil)
+                         (let [in-group? (some #(identical? (:el %) target) (p/-roving-items this))]
+                           (when (and (not in-group?) (= remembered item-key))
+                             (set! remembered before)))
+                         (p/-roving-check! this)))]
+        (set! unwatch-move (focus/watch-move-wait! from give-up!))
+        (set! cancel-move #(give-up! nil nil)))))
+
   (set-stop! [_ k]
     (set! moving? true)
     (try
@@ -121,9 +192,14 @@
       (dom/elements-in-order ctx slot)))
 
   (-roving-check! [this]
-    (let [next-stop (.compute-stop this)]
-      (when (some? next-stop)
-        (.set-stop! this next-stop))))
+    ;; If waiting for an unrendered item from the current tick (not yet late), preserve its stop
+    (when-not (and pending
+                   (not (:late? pending))
+                   (not (some #(and (= (:key %) (:key pending)) (.entry-focusable? this %))
+                          (p/-roving-items this))))
+      (let [next-stop (.compute-stop this)]
+        (when (some? next-stop)
+          (.set-stop! this next-stop)))))
 
   (-roving-tab-index [this state part]
     (let [cur-stop (get state stop-key)]
@@ -145,15 +221,17 @@
           (if (= chosen (:key part)) "0" "-1")))))
 
   (-roving-focus! [this item-key]
+    (when cancel-move (cancel-move))
     (let [items (p/-roving-items this)]
       (if (nil? item-key)
         (let [stop-k (or (get (store/store-get store) stop-key) (.compute-stop this))
               target (or (some #(when (= (:key %) stop-k) (:el %)) items)
                          (:el (first (filter #(.entry-focusable? this %) items))))]
           (dom/move-focus! target {:prevent-scroll? false}))
-        (let [target (some #(when (= (:key %) item-key) (:el %)) items)]
-          (.set-stop! this item-key)
-          (dom/move-focus! target {:prevent-scroll? false})))))
+        (let [entry (some #(when (= (:key %) item-key) %) items)]
+          (if (and entry (.entry-focusable? this entry) (.focus-on! this (:el entry)))
+            (.set-stop! this item-key)
+            (.move-to! this item-key (dom/active-element)))))))
 
   (-roving-keydown [this ^js event ^js el]
     (when-not (or (.-defaultPrevented event)
@@ -165,12 +243,14 @@
             (let [to-key (move-fn event {:from from :items all :rtl? (dom/is-rtl? el)})]
               (when (some? to-key)
                 (.preventDefault event)
+                (when cancel-move (cancel-move))
                 (let [to (some #(when (= (:key %) to-key) %) all)]
-                  (when remember?
-                    (set! remembered to-key))
-                  (.set-stop! this to-key)
-                  (when (and to (not (identical? (:el to) (:el from))))
-                    (dom/move-focus! (:el to) {:prevent-scroll? false}))
+                  (if (and to (or (identical? (:el to) (:el from)) (.focus-on! this (:el to))))
+                    (do
+                      (when remember?
+                        (set! remembered to-key))
+                      (.set-stop! this to-key))
+                    (.move-to! this to-key el))
                   {:key to-key
                    :from (:key from)
                    :el (:el to)
@@ -192,11 +272,13 @@
                         to (when (some? next-idx) (nth all next-idx))]
                     (when to
                       (.preventDefault event)
+                      (when cancel-move (cancel-move))
                       (when remember?
                         (set! remembered (:key to)))
                       (.set-stop! this (:key to))
                       (when-not (identical? (:el to) (:el from))
-                        (dom/move-focus! (:el to) {:prevent-scroll? false}))
+                        (when-not (.focus-on! this (:el to))
+                          (.move-to! this (:key to) el)))
                       {:key (:key to)
                        :from (:key from)
                        :el (:el to)
@@ -222,6 +304,8 @@
                          (when-not remember?
                            (p/-roving-check! this))))
                      nil)]
+      (when (and pending (= (:key pending) k))
+        (js/queueMicrotask #(.focus-pending! this)))
       (js/queueMicrotask #(p/-roving-check! this))
       (fn []
         (when off-focus (off-focus))

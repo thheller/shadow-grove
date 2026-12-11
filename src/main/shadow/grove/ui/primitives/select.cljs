@@ -123,6 +123,7 @@
                  :order (fn [] (mapv :key (p/-enabled-items lb)))})
           pop (popup/create-popup ctx
                 {:preset :select
+                 :modality-keys (fn [] [(el-fn :input) (el-fn :trigger)])
                  :on-show (fn [^js content-el]
                             (js/queueMicrotask
                               (fn []

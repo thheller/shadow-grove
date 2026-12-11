@@ -38,6 +38,7 @@
          :on-top #{}
          :idle-fns {}
          :next-order 0
+         :last-escape-at js/-Infinity
          :listening-count 0
          :stop-listeners nil}))
 
@@ -149,6 +150,11 @@
                    (:on-escape top)
                    (> (or (:order top) 0) order))))))
 
+(defn last-escape-at
+  "Timestamp (performance.now ms) when a layer last handled Escape in `target`'s realm."
+  ([] (last-escape-at nil))
+  ([target] (or (:last-escape-at @(resolve-realm target)) js/-Infinity)))
+
 (defn install-global-listeners! [realm]
   (if-not (and (exists? js/window) (exists? js/document))
     (fn [])
@@ -229,6 +235,7 @@
                                (not (dom/is-composing? e)))
                       (when-let [top (escape-target-in realm)]
                         (when-let [on-esc (:on-escape top)]
+                          (swap! realm assoc :last-escape-at (if (exists? js/performance) (.now js/performance) 0))
                           (on-esc e)))))
                   nil)
         off-blur (dom/on js/window "blur"

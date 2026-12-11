@@ -113,6 +113,39 @@
               :all
               #{(cell-name prev) (cell-name next-v)}))})
 
+(defn watch-move-wait!
+  "Calls `(on-leave target event)` once the user presses a key or pointer, or focus moves elsewhere
+   while waiting for a late-rendering (e.g. virtualized) item to mount. Returns a cleanup fn."
+  [^js from on-leave]
+  (if-not (exists? js/document)
+    (fn [])
+    (let [^js doc (or (when from (.-ownerDocument from)) js/document)
+          watching? (volatile! true)
+          stop-ref (volatile! nil)
+          left! (fn [target ev]
+                  (when @watching?
+                    (when-let [s @stop-ref] (s))
+                    (on-leave target ev)))
+          on-focusin (fn [^js ev] (left! (.-target ev) ev))
+          on-pressed (fn [^js ev] (left! nil ev))
+          on-focusout (fn [^js ev]
+                        (when (and from (identical? (.-target ev) from) (nil? (.-relatedTarget ev)))
+                          (js/queueMicrotask
+                            (fn []
+                              (when (and (.-isConnected from)
+                                         (not (identical? (dom/active-element) from)))
+                                (left! nil nil))))))
+          offs [(dom/on doc "focusin" on-focusin true)
+                (dom/on doc "focusout" on-focusout true)
+                (dom/on doc "pointerdown" on-pressed true)
+                (dom/on doc "keydown" on-pressed true)]
+          stop! (fn []
+                  (when @watching?
+                    (vreset! watching? false)
+                    (doseq [off offs] (when off (off)))))]
+      (vreset! stop-ref stop!)
+      stop!)))
+
 (modern/defclass GridFocus
   (field ctx)
   (field store)
@@ -125,9 +158,10 @@
   (field on-move-fn)
   (field cells)
   (field pending nil)
+  (field unwatch-move nil)
   (field first-cache nil)
 
-  (constructor [_ init-ctx opts]
+  (constructor [this init-ctx opts]
     (set! ctx init-ctx)
     (set! store (:store init-ctx))
     (set! state-key (or (:key opts) :active))
@@ -139,7 +173,13 @@
     (set! on-move-fn (:on-move opts))
     (set! cells (js/Map.))
     (set! pending nil)
-    (set! first-cache nil))
+    (set! unwatch-move nil)
+    (set! first-cache nil)
+    (when-let [on-destroy (:on-destroy init-ctx)]
+      (on-destroy
+        (fn []
+          (.clear-move-wait! this)
+          (set! pending nil)))))
 
   Object
   (active [_]
@@ -217,14 +257,35 @@
             (vreset! found el))))
       @found))
 
-  (focus-element! [this cell]
+  (clear-move-wait! [_]
+    (when unwatch-move
+      (let [u unwatch-move]
+        (set! unwatch-move nil)
+        (u))))
+
+  (focus-element! [this cell before]
+    (.clear-move-wait! this)
     (let [^js el (.element-at this cell)]
       (if (and el (.-isConnected el))
         (do
           (set! pending nil)
           (when (not (identical? (dom/active-element) el))
             (dom/move-focus! el {:prevent-scroll? false})))
-        (set! pending cell))))
+        (do
+          (set! pending cell)
+          (let [from (dom/active-element)]
+            (set! unwatch-move
+              (watch-move-wait! from
+                (fn [target ^js ev]
+                  (when (same-cell? pending cell)
+                    (set! pending nil)
+                    (set! unwatch-move nil)
+                    (let [on-cell (if (and ev (= "keydown" (.-type ev))) (.-target ev) target)]
+                      (when (and (same-cell? (.active this) cell)
+                                 (not (.has (.places this) on-cell)))
+                        (let [prev-el (when before (.element-at this before))]
+                          (store/store-set! store
+                            {state-key (when (and prev-el (.-isConnected prev-el)) before)})))))))))))))
 
   (tab-index [this state cell]
     (if (same-cell? (or (get state state-key) (.first-allowed this state)) cell)
@@ -244,7 +305,7 @@
       (js/queueMicrotask
         (fn []
           (when (same-cell? pending cell)
-            (.focus-element! this cell)))))
+            (.focus-element! this cell nil)))))
     (fn []
       (.delete cells el)))
 
@@ -259,7 +320,7 @@
           (store/store-set! store {state-key target}))
         (when (fn? reveal-fn)
           (reveal-fn target))
-        (.focus-element! this target)
+        (.focus-element! this target from)
         (when (and moved? (fn? on-move-fn))
           (on-move-fn target {:from from
                               :reason (:reason d)

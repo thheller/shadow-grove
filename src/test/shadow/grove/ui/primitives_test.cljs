@@ -462,4 +462,23 @@
       (is (= ["New Tag"] @created))
       ;; When :on-create cancels, query must NOT be cleared
       (is (= "New Tag" (:query @(:store cb))))
-      (store/destroy-instance! cb))))
+      (store/destroy-instance! cb)))
+
+  (testing "toggle supports :mixed pressed state and pressing from :mixed transitions to true"
+    (let [tog (store/create-instance toggle/primitive {:default-pressed? :mixed} {})
+          api (:api tog)
+          attrs (store/part-attrs tog :root {} nil)
+          st (store/part-state tog :root {})]
+      (is (= "mixed" (:aria-pressed attrs)))
+      (is (= "" (:data-mixed attrs)))
+      (is (nil? (:data-pressed attrs)))
+      (is (= {:pressed? false :mixed? true :disabled? false} st))
+      (is (false? (p/-checked? api)))
+      ;; Pressing from :mixed transitions to true
+      (is (true? (p/-toggle-checked! api {:reason :press})))
+      (is (true? (p/-checked? api)))
+      (let [attrs2 (store/part-attrs tog :root {} nil)]
+        (is (= "true" (:aria-pressed attrs2)))
+        (is (= "" (:data-pressed attrs2)))
+        (is (nil? (:data-mixed attrs2))))
+      (store/destroy-instance! tog))))

@@ -26,7 +26,8 @@
     [shadow.grove.ui.behavior.pointer :as pointer]
     [shadow.grove.ui.behavior.reorder :as reorder]
     [shadow.grove.ui.dom :as dom]
-    [shadow.grove.ui.math :as math]))
+    [shadow.grove.ui.math :as math]
+    [shadow.grove.ui.store :as store]))
 
 ;; ============================================================================
 ;; 1. Pure Transfer Map Operations (Node- & Browser-Testable)
@@ -34,13 +35,14 @@
 
 (defn transfer-message
   "Default screen-reader announcement for transfer events (`:grab`, `:move`, `:drop`, `:cancel`)."
-  [{:keys [type label list position total]}]
-  (let [at (str list ", position " position " of " total)]
+  [{:keys [type label count list position total] :or {count 1}}]
+  (let [at (str list ", position " position " of " total)
+        what (if (> count 1) (str count " items") label)]
     (case type
-      :grab (str "Picked up " label ", " at ".")
-      :move (str label ", " at ".")
-      :drop (str "Dropped " label " in " at ".")
-      (str "Moved " label " back to " at "."))))
+      :grab (str "Picked up " what ", " at ".")
+      :move (str what ", " at ".")
+      :drop (str "Dropped " what " in " at ".")
+      (str "Moved " what " back to " at "."))))
 
 (defn list-with
   "Finds the list key in `lists` map `{list-id -> [item-keys ...]}` containing `k`, or nil."
@@ -50,18 +52,36 @@
             list-k))
         lists))
 
-(defn transferred
-  "Moves `k` out of any list in `lists` and inserts it into `target-list` at `index`."
-  [lists k target-list index]
-  (let [cleaned (reduce-kv
+(defn transferred-keys
+  "Moves every key in `ks` out of any list in `lists` and inserts them as one block
+   into `target-list` at `index`."
+  [lists ks target-list index]
+  (let [kset (set ks)
+        cleaned (reduce-kv
                   (fn [acc lk items]
-                    (assoc acc lk (filterv #(not= % k) items)))
+                    (assoc acc lk (filterv #(not (contains? kset %)) items)))
                   {}
                   lists)
         cur-target (vec (get cleaned target-list []))
         idx (math/clamp (int index) 0 (count cur-target))]
     (assoc cleaned target-list
-      (into (conj (subvec cur-target 0 idx) k) (subvec cur-target idx)))))
+      (into (into (subvec cur-target 0 idx) ks) (subvec cur-target idx)))))
+
+(defn transferred
+  "Moves `k` out of any list in `lists` and inserts it into `target-list` at `index`."
+  [lists k target-list index]
+  (transferred-keys lists [k] target-list index))
+
+(defn gathered-lists
+  "Gathers `ks` into one contiguous block at `k`'s position inside `list-k`."
+  [lists list-k k ks]
+  (if (< (count ks) 2)
+    lists
+    (let [kset (set ks)
+          items (vec (get lists list-k []))
+          at (max 0 (reorder/index-of items k))
+          before (count (filter #(not (contains? kset %)) (subvec items 0 at)))]
+      (transferred-keys lists ks list-k before))))
 
 ;; ============================================================================
 ;; 2. Transfer Behavior Controller
@@ -75,6 +95,7 @@
   (field env)
   (field order-fn)
   (field accepts-fn)
+  (field group-fn)
   (field disabled-fn)
   (field label-fn)
   (field list-label-fn)
@@ -88,14 +109,22 @@
   (constructor [this ctx opts]
     (let [st (:store ctx)
           vk (or (:key opts) :lists)
-          dk (or (:draft opts) :transfer-draft)]
+          dk (or (:draft opts) :transfer-draft)
+          acc-fn (:accepts? opts)
+          takes? (fn [cur-lists lst ks]
+                   (or (nil? acc-fn)
+                       (every? (fn [k]
+                                 (or (some #(= % k) (get cur-lists lst))
+                                     (acc-fn k lst)))
+                         ks)))]
       (set! env (:env ctx))
       (set! store st)
       (set! value-key vk)
       (set! draft-key dk)
       (set! set-fn (:set opts))
       (set! order-fn (:order opts))
-      (set! accepts-fn (:accepts? opts))
+      (set! accepts-fn acc-fn)
+      (set! group-fn (:group opts))
       (set! disabled-fn (:disabled? opts))
       (set! label-fn (:label opts))
       (set! list-label-fn (:list-label opts))
@@ -110,45 +139,66 @@
            :draft dk
            :value vk
            :on-destroy (:on-destroy ctx)
+           :step (:step opts)
            :shown :lists
            :same? =
            :rebase (fn [cur now moved?]
                      (when-let [from (list-with now (:key cur))]
-                       (if-not moved?
-                         (assoc cur :from from :lists now)
-                         (let [lst (list-with (:lists cur) (:key cur))]
-                           (when (and (contains? now lst)
-                                      (or (= lst from)
-                                          (nil? accepts-fn)
-                                          (accepts-fn (:key cur) lst)))
-                             (let [cur-ks (vec (get (:lists cur) lst))
-                                   now-set (set (get now lst))
-                                   at (max 0 (reorder/index-of cur-ks (:key cur)))
-                                   idx (count (filter #(contains? now-set %) (subvec cur-ks 0 at)))]
-                               (assoc cur
-                                 :from from
-                                 :lists (transferred now (:key cur) lst idx))))))))
+                       (let [cur-kset (set (or (:keys cur) [(:key cur)]))
+                             ks (into [] (comp cat (filter #(contains? cur-kset %))) (vals now))]
+                         (if-not moved?
+                           (assoc cur
+                             :keys ks
+                             :from from
+                             :lists (gathered-lists now from (:key cur) ks))
+                           (let [lst (list-with (:lists cur) (:key cur))]
+                             (when (and (contains? now lst) (takes? now lst ks))
+                               (let [cur-ks (vec (get (:lists cur) lst))
+                                     now-set (set (get now lst))
+                                     at (max 0 (reorder/index-of cur-ks (first (or (:keys cur) [(:key cur)]))))
+                                     idx (count (filter #(contains? now-set %) (subvec cur-ks 0 at)))]
+                                 (assoc cur
+                                   :keys ks
+                                   :from from
+                                   :lists (transferred-keys now ks lst idx)))))))))
            :commit (fn [cur details]
                      (let [to (or (list-with (:lists cur) (:key cur)) (:from cur))
-                           idx (max 0 (reorder/index-of (get (:lists cur) to) (:key cur)))]
+                           idx (max 0 (reorder/index-of (get (:lists cur) to) (:key cur)))
+                           before (get (store/store-get st) vk)
+                           kset (set (or (:keys cur) [(:key cur)]))
+                           moved (into []
+                                   (mapcat (fn [[lk items]]
+                                             (keep (fn [k]
+                                                     (when (contains? kset k)
+                                                       {:key k :from lk}))
+                                               items)))
+                                   before)]
                        (boolean
                          (set-fn (:lists cur)
                            (assoc (or details {})
                              :key (:key cur)
                              :from (:from cur)
                              :to to
-                             :index idx)))))
+                             :index idx
+                             :moved moved)))))
            :say (fn [type cur cur-lists]
-                  (.say! this type (:key cur) cur-lists))
+                  (.say! this type (:key cur) cur-lists (count (or (:keys cur) [(:key cur)]))))
            :element (fn [k] (get item-els k))}))))
 
   Object
+  (takes? [_ cur-lists lst ks]
+    (or (nil? accepts-fn)
+        (every? (fn [k]
+                  (or (some #(= % k) (get cur-lists lst))
+                      (accepts-fn k lst)))
+          ks)))
+
   (list-order [_]
     (if (fn? order-fn)
       (vec (order-fn))
       (vec (keys (.value dm)))))
 
-  (say! [_ type k cur-lists]
+  (say! [_ type k cur-lists cnt]
     (let [^js el (get item-els k)
           lst (list-with cur-lists k)
           lst-items (get cur-lists lst [])
@@ -160,6 +210,7 @@
           msg {:type type
                :key k
                :label lbl
+               :count (or cnt 1)
                :list llbl
                :position (inc (max 0 (reorder/index-of lst-items k)))
                :total (count lst-items)}]
@@ -172,22 +223,33 @@
               (nil? from)
               (and (fn? disabled-fn) (disabled-fn k)))
         false
-        (do
-          (.set-draft! dm {:key k :from from :lists cur-lists :pointer? (boolean pointer?)})
-          (.say! this :grab k cur-lists)
+        (let [grp (set (when (fn? group-fn) (group-fn k)))
+              ks (into []
+                   (comp cat
+                         (filter (fn [ik]
+                                   (or (= ik k)
+                                       (and (contains? grp ik)
+                                            (not (and (fn? disabled-fn) (disabled-fn ik)))
+                                            (.takes? this cur-lists from [ik]))))))
+                   (vals cur-lists))
+              lists' (gathered-lists cur-lists from k ks)]
+          (.set-draft! dm {:key k :keys ks :from from :lists lists' :pointer? (boolean pointer?)})
+          (.say! this :grab k lists' (count ks))
+          (when (and (not pointer?) (> (count ks) 1))
+            (.focus-later! dm k))
           true))))
 
   (move-to! [this target-list idx]
     (if-let [cur (.draft dm)]
-      (let [changes-list? (not= target-list (list-with (:lists cur) (:key cur)))]
-        (if (and changes-list? (fn? accepts-fn) (not (accepts-fn (:key cur) target-list)))
+      (let [ks (or (:keys cur) [(:key cur)])]
+        (if-not (.takes? this (:lists cur) target-list ks)
           false
-          (let [next-lists (transferred (:lists cur) (:key cur) target-list idx)]
+          (let [next-lists (transferred-keys (:lists cur) ks target-list idx)]
             (if (= next-lists (:lists cur))
               false
               (do
                 (.set-draft! dm (assoc cur :lists next-lists))
-                (.say! this :move (:key cur) next-lists)
+                (.say! this :move (:key cur) next-lists (count ks))
                 (when-not (:pointer? cur)
                   (.focus-later! dm (:key cur)))
                 true)))))
@@ -223,12 +285,13 @@
               focused? (volatile! false)
               last-move (volatile! nil)
               dp-ref (volatile! nil)
-              track! (fn []
+              track! (fn [& _]
                        (let [cur (.draft dm)
                              {:keys [x y]} @pt
                              lst (.list-at this x y)]
                          (when (and cur (some? lst))
-                           (let [others (filterv #(not= % k) (get (:lists cur) lst []))
+                           (let [kset (set (or (:keys cur) [(:key cur)]))
+                                 others (filterv #(not (contains? kset %)) (get (:lists cur) lst []))
                                  middles (mapv (fn [ok]
                                                  (if-let [^js oel (get item-els ok)]
                                                    (let [^js r (.getBoundingClientRect oel)]
@@ -240,22 +303,30 @@
                          (dnd/create-auto-scroll
                            (merge (when (map? auto-scroll-opt) auto-scroll-opt)
                                   {:ignore #(get item-els k)
-                                   :on-scroll track!})))]
+                                   :on-scroll track!}))) ]
           (.start! drags start-el event
             {:threshold pointer/drag-threshold
              :cancel-on-escape? true
              :on-start (fn [_]
-                         (if-not (.grab! this k true)
-                           false
-                           (let [dp (dnd/bind-drag-preview! start-el {:x (.-clientX event) :y (.-clientY event)})
-                                 ^js pel (dnd/preview-el dp)]
-                             (.removeAttribute pel "data-moving")
-                             (.removeAttribute pel "data-dragging")
-                             (vreset! dp-ref dp)
-                             (vreset! dragging? true)
-                             (vreset! focused?
-                               (boolean (.contains start-el (.-activeElement (.-ownerDocument start-el)))))
-                             true)))
+                         (let [^js before (.getBoundingClientRect start-el)]
+                           (if-not (.grab! this k true)
+                             false
+                             (let [^js after (.getBoundingClientRect start-el)
+                                   dp (dnd/bind-drag-preview! start-el
+                                        {:x (+ (.-clientX event) (- (.-left after) (.-left before)))
+                                         :y (+ (.-clientY event) (- (.-top after) (.-top before)))})
+                                   ^js pel (dnd/preview-el dp)
+                                   cnt (count (or (:keys (.draft dm)) [k]))]
+                               (.removeAttribute pel "data-moving")
+                               (.removeAttribute pel "data-dragging")
+                               (when (> cnt 1)
+                                 (.setAttribute pel "data-drag-count" (str cnt))
+                                 (.. pel -style (setProperty "--drag-count" (str cnt))))
+                               (vreset! dp-ref dp)
+                               (vreset! dragging? true)
+                               (vreset! focused?
+                                 (boolean (.contains start-el (dom/active-element))))
+                               true))))
              :on-move (fn [{:keys [x y ^js event]}]
                         (.preventDefault event)
                         (vreset! last-move event)
@@ -293,11 +364,12 @@
         (get state value-key)))
 
   (moving? [_ state k]
-    (= (:key (get state draft-key)) k))
+    (let [cur (get state draft-key)]
+      (boolean (and cur (some #(= % k) (or (:keys cur) [(:key cur)]))))))
 
   (dragging? [_ state k]
     (let [cur (get state draft-key)]
-      (boolean (and (= (:key cur) k) (:pointer? cur)))))
+      (boolean (and cur (:pointer? cur) (some #(= % k) (or (:keys cur) [(:key cur)]))))))
 
   (keydown! [this ^js event k]
     (let [cur (.draft dm)]
@@ -318,7 +390,7 @@
 
               :else
               (let [lst (or (list-with (:lists cur) (:key cur)) (:from cur))
-                    idx (max 0 (reorder/index-of (get (:lists cur) lst) (:key cur)))
+                    idx (max 0 (reorder/index-of (get (:lists cur) lst) (first (or (:keys cur) [(:key cur)]))))
                     target (.-target event)
                     rtl? (boolean (and target (instance? js/Element target) (dom/is-rtl? target)))
                     across (case ev-key
@@ -357,8 +429,7 @@
   (move! [this k target-list idx]
     (let [cur-lists (.value dm)
           from (list-with cur-lists k)]
-      (if (or (nil? from)
-              (and (not= from target-list) (fn? accepts-fn) (not (accepts-fn k target-list))))
+      (if (or (nil? from) (not (.takes? this cur-lists target-list [k])))
         false
         (let [next-lists (transferred cur-lists k target-list idx)]
           (if (= next-lists cur-lists)
@@ -366,10 +437,15 @@
             (dnd/keeping-focus
               #(get item-els k)
               (fn []
-                (if-not (set-fn next-lists {:reason :imperative :key k :from from :to target-list :index idx})
+                (if-not (set-fn next-lists {:reason :imperative
+                                            :key k
+                                            :from from
+                                            :to target-list
+                                            :index idx
+                                            :moved [{:key k :from from}]})
                   false
                   (do
-                    (.say! this :drop k next-lists)
+                    (.say! this :drop k next-lists 1)
                     true))))))))))
 
 (defn create-transfer

@@ -62,6 +62,14 @@
    "ArrowLeft" [-1 0]
    "ArrowRight" [1 0]})
 
+(def ^:private size-keys
+  {"Home" js/-Infinity
+   "End" js/Infinity
+   "PageUp" 1
+   "PageDown" -1})
+
+(def ^:private edge-handles #{:n :s :e :w})
+
 (defn- handle-kw [h]
   (if (keyword? h) h (keyword (str h))))
 
@@ -254,27 +262,54 @@
         false
         (.resize-to! this k (.fit-box this k from h dx dy false) (or details {:reason :imperative}) h))))
 
-  (keydown! [this ^js event k handle]
-    (let [h (handle-kw handle)
-          dir (get arrow-dirs (.-key event))]
-      (if (or (nil? dir)
-              (.-altKey event)
-              (.-metaKey event)
-              (.-ctrlKey event)
-              (from-handle? event h))
+  (size-key! [this ^js event k h]
+    (let [from (get (.boxes this) k)]
+      (if (or (nil? from) (and (fn? disabled-fn) (disabled-fn k)))
         false
-        (let [[dx dy] dir]
-          (if (or (and (not (zero? dx)) (or (= h :n) (= h :s)))
-                  (and (not (zero? dy)) (or (= h :e) (= h :w))))
+        (let [vertical? (or (= h :n) (= h :s))
+              amount (get size-keys (.-key event))
+              st (if (fn? step-fn) (step-fn) 1)
+              lg (if (fn? large-step-fn) (large-step-fn) (* st 10))
+              by (if (js/Number.isFinite amount)
+                   (* (cond vertical? (- amount) (= h :e) amount :else (- amount)) lg)
+                   (* (if (or (= h :s) (= h :e)) 1 -1) amount))
+              box (.fit-box this k from h (if vertical? 0 by) (if vertical? by 0) false)]
+          ;; Without finite max/bounds, End cannot jump to a largest size
+          (if (or (not (js/Number.isFinite (:width box)))
+                  (not (js/Number.isFinite (:height box))))
             false
             (do
               (.preventDefault event)
-              (let [st (if (fn? step-fn) (step-fn) 1)
-                    by (if (.-shiftKey event)
-                         (if (fn? large-step-fn) (large-step-fn) (* st 10))
-                         st)]
-                (.resize-by! this k h (* dx by) (* dy by) {:reason :resize-key :event event}))
+              (.resize-to! this k box {:reason :resize-key :event event} h)
               true))))))
+
+  (keydown! [this ^js event k handle]
+    (let [h (handle-kw handle)
+          ev-key (.-key event)
+          mod? (or (.-altKey event) (.-metaKey event) (.-ctrlKey event))]
+      (cond
+        (or mod? (from-handle? event h))
+        false
+
+        (and (contains? size-keys ev-key) (contains? edge-handles h))
+        (.size-key! this event k h)
+
+        :else
+        (let [dir (get arrow-dirs ev-key)]
+          (if (nil? dir)
+            false
+            (let [[dx dy] dir]
+              (if (or (and (not (zero? dx)) (or (= h :n) (= h :s)))
+                      (and (not (zero? dy)) (or (= h :e) (= h :w))))
+                false
+                (do
+                  (.preventDefault event)
+                  (let [st (if (fn? step-fn) (step-fn) 1)
+                        by (if (.-shiftKey event)
+                             (if (fn? large-step-fn) (large-step-fn) (* st 10))
+                             st)]
+                    (.resize-by! this k h (* dx by) (* dy by) {:reason :resize-key :event event}))
+                  true))))))))
 
   (pointerdown! [this ^js event k handle ^js el]
     (let [h (handle-kw handle)

@@ -55,12 +55,24 @@
       (> at (- end band)) (* speed (min 1.0 (/ (- at (- end band)) band)))
       :else 0.0)))
 
+(defn- inset-sides [inset]
+  (if (number? inset)
+    (let [n (double inset)]
+      {:top n :right n :bottom n :left n})
+    {:top (double (or (:top inset) 0))
+     :right (double (or (:right inset) 0))
+     :bottom (double (or (:bottom inset) 0))
+     :left (double (or (:left inset) 0))}))
+
 (modern/defclass AutoScroll
   (field edge 48)
   (field speed 18)
   (field ignore-fn)
+  (field inset-fn)
   (field on-scroll-fn)
   (field point nil)
+  (field last-scroller nil)
+  (field starts)
   (field ^number frame 0)
 
   (constructor [_ opts]
@@ -70,11 +82,33 @@
       (set! edge e)
       (set! speed sp)
       (set! ignore-fn (:ignore o))
+      (set! inset-fn (:inset o))
       (set! on-scroll-fn (:on-scroll o))
       (set! point nil)
+      (set! last-scroller nil)
+      (set! starts (js/Map.))
       (set! frame 0)))
 
   Object
+  (page-el [_]
+    (or (.-scrollingElement js/document) (.-documentElement js/document)))
+
+  (pos-of [this ^js el]
+    (if (identical? el (.page-el this))
+      {:x (double (.-scrollX js/window)) :y (double (.-scrollY js/window))}
+      {:x (double (.-scrollLeft el)) :y (double (.-scrollTop el))}))
+
+  (scroll-by! [this ^js el axis by]
+    (let [before (.pos-of this el)]
+      (when-not (.has starts el)
+        (.set starts el before))
+      (if (identical? el (.page-el this))
+        (.scrollBy js/window (if (= axis :x) by 0) (if (= axis :y) by 0))
+        (if (= axis :x)
+          (set! (.-scrollLeft el) (+ (.-scrollLeft el) by))
+          (set! (.-scrollTop el) (+ (.-scrollTop el) by))))
+      (not= (get (.pos-of this el) axis) (get before axis))))
+
   (tick! [this]
     (set! frame 0)
     (when (and point (exists? js/document))
@@ -84,13 +118,27 @@
             hits (if (fn? (.-elementsFromPoint js/document))
                    (.elementsFromPoint js/document px py)
                    #js [])
-            start-el (loop [i 0
-                            n (.-length hits)]
-                       (when (< i n)
-                         (let [^js h (aget hits i)]
-                           (if (and ignored (.contains ignored h))
-                             (recur (inc i) n)
-                             h))))
+            hit (loop [i 0
+                       n (.-length hits)]
+                  (when (< i n)
+                    (let [^js h (aget hits i)]
+                      (if (and ignored (.contains ignored h))
+                        (recur (inc i) n)
+                        h))))
+            ;; Continue scrolling the last scroller when dragging past its edge over surrounding space
+            start-el (if (and last-scroller
+                              (.-isConnected last-scroller)
+                              (or (nil? hit)
+                                  (and (not (identical? hit last-scroller))
+                                       (.contains hit last-scroller))))
+                       last-scroller
+                       (let [found (loop [^js u hit]
+                                     (when u
+                                       (if (or (scrollable-axis? u :x) (scrollable-axis? u :y))
+                                         u
+                                         (recur (.-parentElement u)))))]
+                         (set! last-scroller found)
+                         hit))
             [done-x? done-y? moved?]
             (loop [^js el start-el
                    dx? false
@@ -99,41 +147,47 @@
               (if (or (nil? el) (and dx? dy?))
                 [dx? dy? mv?]
                 (let [^js rect (.getBoundingClientRect el)
+                      ins (when (fn? inset-fn) (inset-sides (inset-fn el)))
+                      il (or (:left ins) 0.0)
+                      ir (or (:right ins) 0.0)
+                      it (or (:top ins) 0.0)
+                      ib (or (:bottom ins) 0.0)
+                      across-x? (and (>= py (.-top rect)) (<= py (.-bottom rect)))
+                      across-y? (and (>= px (.-left rect)) (<= px (.-right rect)))
                       [dx1 mv1]
-                      (if (and (not dx?) (scrollable-axis? el :x))
-                        (let [v (edge-scroll-velocity px (.-left rect) (.-right rect) edge speed)]
-                          (if (not (zero? v))
-                            (let [before (.-scrollLeft el)]
-                              (set! (.-scrollLeft el) (+ before v))
-                              (if (not= (.-scrollLeft el) before)
-                                [true true]
-                                [dx? mv?]))
+                      (if (and (not dx?) across-x? (scrollable-axis? el :x))
+                        (let [v (edge-scroll-velocity px (+ (.-left rect) il) (- (.-right rect) ir) edge speed)]
+                          (if (and (not (zero? v)) (.scroll-by! this el :x v))
+                            [true true]
                             [dx? mv?]))
                         [dx? mv?])
                       [dy1 mv2]
-                      (if (and (not dy?) (scrollable-axis? el :y))
-                        (let [v (edge-scroll-velocity py (.-top rect) (.-bottom rect) edge speed)]
-                          (if (not (zero? v))
-                            (let [before (.-scrollTop el)]
-                              (set! (.-scrollTop el) (+ before v))
-                              (if (not= (.-scrollTop el) before)
-                                [true true]
-                                [dy? mv1]))
+                      (if (and (not dy?) across-y? (scrollable-axis? el :y))
+                        (let [v (edge-scroll-velocity py (+ (.-top rect) it) (- (.-bottom rect) ib) edge speed)]
+                          (if (and (not (zero? v)) (.scroll-by! this el :y v))
+                            [true true]
                             [dy? mv1]))
                         [dy? mv1])]
                   (recur (.-parentElement el) dx1 dy1 mv2))))
             ^js view (.-defaultView js/document)
-            moved-final? (if (and view (not done-y?))
-                           (let [v (edge-scroll-velocity py 0 (.-innerHeight view) edge speed)]
-                             (if (not (zero? v))
-                               (let [before (.-scrollY view)]
-                                 (.scrollBy view 0 v)
-                                 (or moved? (not= (.-scrollY view) before)))
+            ^js page (.page-el this)
+            moved-final? (if (and view page (not done-y?))
+                           (let [ins (when (fn? inset-fn) (inset-sides (inset-fn page)))
+                                 v (edge-scroll-velocity py (or (:top ins) 0.0) (- (.-innerHeight view) (or (:bottom ins) 0.0)) edge speed)]
+                             (if (and (not (zero? v)) (.scroll-by! this page :y v))
+                               true
                                moved?))
                            moved?)]
         (when moved-final?
           (when (fn? on-scroll-fn)
-            (on-scroll-fn))
+            (let [scrolled (volatile! [])]
+              (.forEach starts
+                (fn [start-pos scroller]
+                  (let [at (.pos-of this scroller)]
+                    (vswap! scrolled conj {:scroller scroller
+                                           :x (- (:x at) (:x start-pos))
+                                           :y (- (:y at) (:y start-pos))}))))
+              (on-scroll-fn {:scrolled @scrolled})))
           (set! frame (js/requestAnimationFrame #(.tick! this)))))))
 
   (update! [this x y]
@@ -143,6 +197,8 @@
 
   (stop! [_]
     (set! point nil)
+    (set! last-scroller nil)
+    (.clear starts)
     (when (pos? frame)
       (js/cancelAnimationFrame frame)
       (set! frame 0))))
@@ -287,6 +343,8 @@
   (field commit-fn)
   (field say-fn)
   (field element-fn)
+  (field step-fn)
+  (field ^boolean stepping? false)
   (field ^boolean held? false)
   (field ^boolean moved? false)
   (field grabbed-at nil)
@@ -303,6 +361,8 @@
     (set! commit-fn (:commit opts))
     (set! say-fn (:say opts))
     (set! element-fn (:element opts))
+    (set! step-fn (:step opts))
+    (set! stepping? false)
     (set! held? false)
     (set! moved? false)
     (set! grabbed-at nil)
@@ -352,7 +412,17 @@
   (focus-index-in [_ k]
     (focus-index-in-el (element-fn k)))
 
-  (set-draft! [this next-d]
+  (in-step! [_ write-fn]
+    (if (or (not (fn? step-fn)) stepping?)
+      (write-fn)
+      (do
+        (set! stepping? true)
+        (try
+          (step-fn write-fn)
+          (finally
+            (set! stepping? false))))))
+
+  (write-draft! [this next-d]
     (let [cur (.draft this)]
       (when (and next-d (nil? cur))
         (set! grabbed-at (.focus-index-in this (:key next-d))))
@@ -361,6 +431,9 @@
       (set! moved? (boolean (and next-d cur)))
       (set! held? (boolean next-d))
       (store/store-set! store {draft-key next-d})))
+
+  (set-draft! [this next-d]
+    (.in-step! this #(.write-draft! this next-d)))
 
   (focus-later! [this k]
     (refocus-item! #(element-fn k) (or (.focus-index-in this k) grabbed-at -1)))
@@ -372,18 +445,20 @@
       (let [before (.value this)
             shown-v (shown-fn cur)
             changed? (not (same-fn shown-v before))]
-        (if (and changed? (not (commit-fn cur {:reason reason :event event})))
-          (do
-            (.set-draft! this nil)
-            (when say-fn (say-fn :cancel cur (.value this))))
-          (do
-            (when say-fn (say-fn :drop cur shown-v))
-            (if-not changed?
-              (.set-draft! this nil)
-              (store/settle-draft store #(.value this) before
-                (fn []
-                  (when (= (:key (.draft this)) (:key cur))
-                    (.set-draft! this nil)))))))
+        (.in-step! this
+          (fn []
+            (if (and changed? (not (commit-fn cur {:reason reason :event event})))
+              (do
+                (.write-draft! this nil)
+                (when say-fn (say-fn :cancel cur (.value this))))
+              (do
+                (when say-fn (say-fn :drop cur shown-v))
+                (if-not changed?
+                  (.write-draft! this nil)
+                  (store/settle-draft store #(.value this) before
+                    (fn []
+                      (when (= (:key (.draft this)) (:key cur))
+                        (.write-draft! this nil)))))))))
         (when-not (:pointer? cur)
           (.focus-later! this (:key cur))))))
 

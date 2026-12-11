@@ -513,6 +513,11 @@
 
     :else nil))
 
+(defn- normalize-pressed [v]
+  (if (or (= v :mixed) (= v "mixed"))
+    :mixed
+    (boolean v)))
+
 (modern/defclass ToggleController
   (field inst-id)
   (field store)
@@ -609,12 +614,13 @@
 
   p/IToggle
   (-checked? [_]
-    (boolean (:pressed? (store/store-get store))))
+    (= true (:pressed? (store/store-get store))))
 
   (-set-checked! [this next-v details]
     (let [st (store/store-get store)]
       (when-not (toggle-disabled? st)
-        (let [pressed? (boolean next-v)
+        (let [norm (normalize-pressed next-v)
+              pressed? (= true norm)
               opts (options-fn)
               ^ToggleGroupController grp (unwrap-toggle-group (:group opts))]
           (if grp
@@ -626,10 +632,11 @@
                     {:reason (if (= reason :press) :item-press reason)
                      :event event}))
                 false))
-            (change-fn :pressed? pressed? details))))))
+            (change-fn :pressed? norm details))))))
 
   (-toggle-checked! [this details]
-    (p/-set-checked! this (not (:pressed? (store/store-get store))) details)))
+    ;; Pressing a :mixed toggle transitions to true
+    (p/-set-checked! this (not= true (:pressed? (store/store-get store))) details)))
 
 (def primitive
   (store/define-primitive
@@ -642,9 +649,10 @@
                     scope (or grp tb)
                     init-p (if grp
                              (.is-pressed? ^ToggleGroupController grp (toggle-key opts (:id opts)))
-                             (boolean (if (contains? opts :pressed?)
-                                        (:pressed? opts)
-                                        (:default-pressed? opts false))))]
+                             (normalize-pressed
+                               (if (contains? opts :pressed?)
+                                 (:pressed? opts)
+                                 (:default-pressed? opts false))))]
                 {:pressed? init-p
                  :disabled? (boolean (:disabled? opts))
                  :form-disabled? false
@@ -676,13 +684,13 @@
                           :focusable-when-disabled? true
                           :orientation (p/-scope-orientation tb)}
                    (contains? opts :pressed?)
-                   (assoc :pressed? (boolean (:pressed? opts))))
+                   (assoc :pressed? (normalize-pressed (:pressed? opts))))
 
                  :else
                  (cond-> {:disabled? (boolean (:disabled? opts))
                           :focusable-when-disabled? (boolean (:focusable-when-disabled? opts))}
                    (contains? opts :pressed?)
-                   (assoc :pressed? (boolean (:pressed? opts)))))))
+                   (assoc :pressed? (normalize-pressed (:pressed? opts)))))))
      :api (fn [ctx]
             (ToggleController. ctx))
      :slots
@@ -690,17 +698,25 @@
       {:role "button"
        :focus (fn [state _] (if (:roving? state) :roving :tab-stop))
        :state (fn [state _]
-                {:pressed? (boolean (:pressed? state))
-                 :disabled? (toggle-disabled? state)})
+                (let [p (:pressed? state)]
+                  {:pressed? (= true p)
+                   :mixed? (= :mixed p)
+                   :disabled? (toggle-disabled? state)}))
        :attrs (fn [state _]
-                (let [pressed? (boolean (:pressed? state))
+                (let [p (:pressed? state)
+                      pressed? (= true p)
+                      mixed? (= :mixed p)
                       disabled? (toggle-disabled? state)
                       focusable? (boolean (:focusable-when-disabled? state))]
                   (merge
                     {:type "button"
-                     :aria-pressed (if pressed? "true" "false")
+                     :aria-pressed (cond
+                                     mixed? "mixed"
+                                     pressed? "true"
+                                     :else "false")
                      :disabled (when (and disabled? (not focusable?)) true)
                      :data-pressed (when pressed? "")
+                     :data-mixed (when mixed? "")
                      :data-orientation (when-let [o (:orientation state)] (name o))}
                     (store/disabled-attrs disabled?))))
        :live (fn [state _]

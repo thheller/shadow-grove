@@ -180,6 +180,7 @@
            :draft dk
            :value vk
            :on-destroy (:on-destroy ctx)
+           :step (:step opts)
            :shown :order
            :same? =
            :rebase (fn [cur now moved?]

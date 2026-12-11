@@ -184,6 +184,9 @@
               rem-ms (max min-ms raw-rem)]
           (.start-timer! this id rem-ms)))))
 
+  (find-item [_ id]
+    (some #(when (= (:id %) id) %) @items-atom))
+
   (remaining-ms [_ id]
     (when-let [{:keys [remaining started-at]} (get timer-meta id)]
       (if (some? started-at)
@@ -351,6 +354,24 @@
   (resume! [this]
     (.sync-pause! this #{}))
 
+  (duration-of [this id props]
+    (let [raw (or (:duration props)
+                  (when-let [^ToastManager mgr (.manager this)]
+                    (:duration (.find-item mgr id))))]
+      (when (finite-positive-ms? raw)
+        raw)))
+
+  (place-progress! [this ^js el id props]
+    (when-let [dur (.duration-of this id props)]
+      (.. el -style (setProperty "--toast-duration" (str dur "ms")))
+      (when-let [^ToastManager mgr (.manager this)]
+        (let [rem-ms (.remaining-ms mgr id)
+              gone (if (number? rem-ms) (max 0 (- dur rem-ms)) 0)]
+          (when (fn? (.-getAnimations el))
+            (doseq [^js anim (array-seq (.getAnimations el #js {:subtree true}))]
+              (when (js-in "animationName" anim)
+                (try (set! (.-currentTime anim) gone) (catch :default _)))))))))
+
   (dismiss! [this id props event]
     (let [canceled? (dispatch-fn :on-dismiss id
                       {:reason :press
@@ -424,10 +445,29 @@
       {:role (fn [_ {:keys [props]}]
                (if (urgent-tone? (:tone props)) "alert" "status"))
        :roles ["alert" "status"]
-       :attrs (fn [_ {:keys [props]}]
-                (let [tone (or (:tone props) :info)]
-                  {:aria-live (if (urgent-tone? tone) "assertive" "polite")
-                   :data-tone (name tone)}))}
+       :attrs (fn [state {:keys [props api]}]
+                (let [tone (or (:tone props) :info)
+                      dur (.duration-of ^ToastViewportController api (:id props) props)]
+                  (cond-> {:aria-live (if (urgent-tone? tone) "assertive" "polite")
+                           :data-tone (name tone)
+                           :data-paused (when (and dur (:paused? state)) "")}
+                    dur (assoc :style {:--toast-duration (str dur "ms")}))))}
+
+      :progress
+      {:present (fn [_ {:keys [props api]}]
+                  (some? (.duration-of ^ToastViewportController api (:id props) props)))
+       :state (fn [state {:keys [props api]}]
+                (let [dur (.duration-of ^ToastViewportController api (:id props) props)]
+                  {:paused? (boolean (and dur (:paused? state)))
+                   :duration dur}))
+       :attrs (fn [state {:keys [props api]}]
+                (let [dur (.duration-of ^ToastViewportController api (:id props) props)]
+                  (cond-> {:aria-hidden "true"
+                           :data-paused (when (and dur (:paused? state)) "")}
+                    dur (assoc :style {:--toast-duration (str dur "ms")}))))
+       :bind (fn [el {:keys [props api]}]
+               (.place-progress! ^ToastViewportController api el (:id props) props)
+               (fn []))}
 
       :close
       {:attrs (fn [_ _]

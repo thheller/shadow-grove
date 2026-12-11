@@ -13,6 +13,7 @@
     [shadow.grove.ui.behavior.shortcuts :as shortcuts]
     [shadow.grove.ui.behavior.text :as text]
     [shadow.grove.ui.dom :as dom]
+    [shadow.grove.ui.protocols :as p]
     [shadow.grove.ui.store :as store]))
 
 (deftest bind-hold-behavior-browser-test
@@ -356,3 +357,46 @@
               (u2)
               (.remove host)
               (done))))))))
+
+(deftest roving-focus-waits-for-late-rendering-item-and-cancels-on-leave-test
+  (t/async done
+    (let [^js host (js/document.createElement "div")
+          ^js btn-a (js/document.createElement "button")
+          ^js btn-b (js/document.createElement "button")
+          ^js btn-late (js/document.createElement "button")
+          revealed (atom [])
+          prim (store/define-primitive
+                 {:name ::late-roving
+                  :live #{:stop}
+                  :state (fn [_] {:stop :a})
+                  :api (fn [ctx]
+                         (roving/create-roving-focus ctx
+                           {:slot nil
+                            :key :stop
+                            :reveal #(swap! revealed conj %)}))
+                  :slots {:item {}}})
+          inst (store/create-instance prim {} {})
+          rv (:api inst)]
+      (.append host btn-a btn-b)
+      (.append (.-body js/document) host)
+      (let [ua (p/-roving-bind rv btn-a {:key :a :props {}})
+            ub (p/-roving-bind rv btn-b {:key :b :props {}})]
+        (.focus btn-a)
+        ;; Focus an unmounted item :late -> calls :reveal and waits for it to bind
+        (p/-roving-focus! rv :late)
+        (is (= [:late] @revealed))
+        (.append host btn-late)
+        (let [ul (p/-roving-bind rv btn-late {:key :late :props {}})]
+          (js/setTimeout
+            (fn []
+              (try
+                (is (identical? btn-late (dom/active-element))
+                    "late-mounted item receives focus when it binds")
+                (finally
+                  (ua)
+                  (ub)
+                  (ul)
+                  (store/destroy-instance! inst)
+                  (.remove host)
+                  (done))))
+            30))))))

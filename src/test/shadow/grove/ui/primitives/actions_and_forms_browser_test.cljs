@@ -9,6 +9,7 @@
     [shadow.grove.ui.dom :as dom]
     [shadow.grove.ui.primitives.button :as button]
     [shadow.grove.ui.primitives.field :as field]
+    [shadow.grove.ui.primitives.segmented-control :as segmented]
     [shadow.grove.ui.primitives.select :as select]
     [shadow.grove.ui.primitives.toggle :as toggle]
     [shadow.grove.ui.primitives.toolbar :as toolbar]))
@@ -367,3 +368,48 @@
            (let [^js pkg (q "[data-test='tb-pkg']")]
              (is (= "true" (.getAttribute pkg "aria-disabled")))
              (is (.hasAttribute pkg "data-disabled"))))]))))
+
+(defc ui-toolbar-segmented-harness [state-ref refs-atom]
+  (ref tb (ui/use toolbar/primitive {:orientation :horizontal}))
+  (ref seg (ui/use segmented/primitive {:default-value :list :toolbar tb}))
+  (bind {:keys [disabled?]} (sg/watch state-ref))
+  (hook (ui/sync! tb {:disabled? disabled?}))
+  (bind _ (swap! refs-atom assoc :tb tb :seg seg))
+  (render
+    (<< [:div {:data-test "ts-tb" :aria-label "View" :ui/part [tb :root]}
+         [:button {:data-test "ts-btn" :ui/part [tb :button {:id :new}]} "New"]
+         [:div {:data-test "ts-seg" :aria-label "Layout" :ui/part [seg :root]}
+          [:button {:data-test "ts-list" :ui/part [seg :item {:value :list}]} "List"]
+          [:button {:data-test "ts-grid" :ui/part [seg :item {:value :grid}]} "Grid"]]])))
+
+(deftest segmented-control-inside-toolbar-test
+  (let [state-ref (atom {:disabled? false})
+        refs-atom (atom {})
+        {:keys [q unmount!]} (mount-test! (ui-toolbar-segmented-harness state-ref refs-atom))]
+    (t/async done
+      (run-steps! done unmount!
+        [(fn []
+           (let [^js btn (q "[data-test='ts-btn']")
+                 ^js seg-list (q "[data-test='ts-list']")
+                 ^js seg-grid (q "[data-test='ts-grid']")]
+             ;; Shared roving tab stop across toolbar button + segmented items
+             (is (= "0" (.getAttribute btn "tabindex")))
+             (is (= "-1" (.getAttribute seg-list "tabindex")))
+             (is (= "-1" (.getAttribute seg-grid "tabindex")))
+             ;; ArrowRight moves focus into segmented control WITHOUT changing its value
+             (.focus btn)
+             (dispatch-key! btn "ArrowRight")
+             (is (identical? seg-list (dom/active-element)))
+             (dispatch-key! seg-list "ArrowRight")
+             (is (identical? seg-grid (dom/active-element)))
+             (is (= :list (ui/value (:seg @refs-atom))) "arrowing inside toolbar does not auto-select segment")
+             ;; Pressing Enter selects the focused segment
+             (dispatch-key! seg-grid "Enter")
+             (is (= :grid (ui/value (:seg @refs-atom))))
+             ;; Disabling toolbar disables nested segmented control
+             (swap! state-ref assoc :disabled? true)))
+         (fn []
+           (let [^js seg-root (q "[data-test='ts-seg']")
+                 ^js seg-grid (q "[data-test='ts-grid']")]
+             (is (= "true" (.getAttribute seg-root "aria-disabled")))
+             (is (= "true" (.getAttribute seg-grid "aria-disabled")))))]))))

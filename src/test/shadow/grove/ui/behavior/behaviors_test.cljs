@@ -24,7 +24,8 @@
     [shadow.grove.ui.behavior.tree :as tree]
     [shadow.grove.ui.behavior.tree-reorder :as tree-reorder]
     [shadow.grove.ui.behavior.undo :as undo]
-    [shadow.grove.ui.behavior.virtualizer :as virtualizer]))
+    [shadow.grove.ui.behavior.virtualizer :as virtualizer]
+    [shadow.grove.ui.store :as store]))
 
 (deftest undo-stack-kernel-test
   (testing "create-undo-stack supports grouping, seal, undo/redo, limit, map, and reset"
@@ -389,4 +390,68 @@
                 {:key :mc :depth 1}]]
       ;; Block [:m :mc] has height 1 so under max-depth 2 its max root depth is 1,
       ;; which cannot sit before :c2 (depth 2) without reparenting :c2.
-      (is (= rows (tree-reorder/placed-rows rows :m :c2 1 2))))))
+      (is (= rows (tree-reorder/placed-rows rows :m :c2 1 2)))))
+
+  (testing "resize edge handles support Home, End, PageUp, PageDown"
+    (let [prim (store/define-primitive
+                 {:name ::resize-edge-keys
+                  :state (fn [_] {:boxes {:b {:x 10 :y 20 :width 100 :height 60}} :resize-draft nil})
+                  :api (fn [ctx]
+                         (resize/create-resize ctx
+                           {:key :boxes
+                            :step (constantly 5)
+                            :large-step (constantly 25)
+                            :min (constantly {:width 40 :height 20})
+                            :max (constantly {:width 200 :height 150})
+                            :set (fn [nxt _] (store/store-set! (:store ctx) {:boxes nxt}) true)}))
+                  :slots {:handle {}}})
+          inst (store/create-instance prim {} {})
+          rz (:api inst)
+          mk-ev (fn [k]
+                  (let [pd (volatile! false)]
+                    #js {:key k :altKey false :metaKey false :ctrlKey false :shiftKey false
+                         :target nil :preventDefault #(vreset! pd true)}))]
+      ;; PageUp on :e grows width by large-step (25) -> 125
+      (is (true? (resize/resize-keydown! rz (mk-ev "PageUp") :b :e)))
+      (is (= 125.0 (:width (:b (:boxes (store/store-get (:store inst)))))))
+      ;; PageDown on :e shrinks width by large-step (25) -> 100
+      (is (true? (resize/resize-keydown! rz (mk-ev "PageDown") :b :e)))
+      (is (= 100.0 (:width (:b (:boxes (store/store-get (:store inst)))))))
+      ;; Home jumps to min width (40); End jumps to max width (200)
+      (is (true? (resize/resize-keydown! rz (mk-ev "Home") :b :e)))
+      (is (= 40.0 (:width (:b (:boxes (store/store-get (:store inst)))))))
+      (is (true? (resize/resize-keydown! rz (mk-ev "End") :b :e)))
+      (is (= 200.0 (:width (:b (:boxes (store/store-get (:store inst)))))))
+      ;; Corner handle ignores Home/End/Page keys
+      (is (false? (resize/resize-keydown! rz (mk-ev "End") :b :se)))
+      (store/destroy-instance! inst)))
+
+  (testing "transfer multi-item group move and :step callback"
+    (is (= {:a [:a2] :b [:b1 :a1 :a3]}
+           (transfer/transferred-keys {:a [:a1 :a2 :a3] :b [:b1]} [:a1 :a3] :b 1)))
+    (let [steps (atom 0)
+          commits (atom [])
+          prim (store/define-primitive
+                 {:name ::transfer-group-test
+                  :state (fn [_] {:lists {:todo [:t1 :t2 :t3] :done [:d1]} :transfer-draft nil})
+                  :api (fn [ctx]
+                         (transfer/create-transfer ctx
+                           {:key :lists
+                            :group (fn [k] (when (= k :t1) [:t1 :t3]))
+                            :step (fn [commit!] (swap! steps inc) (commit!))
+                            :set (fn [nxt details]
+                                   (swap! commits conj details)
+                                   (store/store-set! (:store ctx) {:lists nxt})
+                                   true)}))
+                  :slots {:item {}}})
+          inst (store/create-instance prim {} {})
+          tf (:api inst)]
+      (is (true? (transfer/transfer-grab! tf :t1)))
+      (is (true? (transfer/transfer-moving? tf (store/store-get (:store inst)) :t3))
+          "grouped sibling :t3 is marked moving")
+      (is (true? (transfer/transfer-move-to! tf :done 1)))
+      (transfer/transfer-drop! tf nil)
+      (is (= {:todo [:t2] :done [:d1 :t1 :t3]} (:lists (store/store-get (:store inst)))))
+      (is (= [{:key :t1 :from :todo} {:key :t3 :from :todo}] (:moved (last @commits))))
+      (is (pos? @steps) ":step callback wrapped draft writes")
+      (store/destroy-instance! inst))))

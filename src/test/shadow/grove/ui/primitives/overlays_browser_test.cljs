@@ -757,3 +757,87 @@
              (is (nil? (.getAttribute p "hidden"))
                  "bind-findable! removes hidden=until-found when panel shows again")
              (stop)))]))))
+
+(defc ui-dialog-viewport-toast-progress-modality-harness [refs-atom]
+  (ref dlg (ui/use dialog/primitive {:default-open? false}))
+  (ref sel (ui/use select/primitive {:default-value :a}))
+  (ref tvp (ui/use toast/viewport-primitive))
+  (bind toast-list (toast/items))
+  (bind _ (swap! refs-atom assoc :dlg dlg :sel sel :tvp tvp))
+  (render
+    (<< [:div
+         [:button {:data-test "dv-trig" :ui/part [dlg :trigger]} "Open Dialog"]
+         (ui/when-present [dlg :viewport]
+           (<< [:div {:data-test "dv-viewport" :ui/part [dlg :viewport]}
+                (ui/when-present [dlg :content]
+                  (<< [:div {:data-test "dv-content" :ui/part [dlg :content]}
+                       [:h2 {:ui/part [dlg :title]} "Scrollable Dialog"]
+                       [:button {:data-test "dv-close" :ui/part [dlg :close]} "Close"]]))]))
+
+         [:button {:data-test "mod-sel-trig" :ui/part [sel :trigger]} "Pick"]
+         (ui/when-present [sel :content]
+           (<< [:div {:data-test "mod-sel-content" :ui/part [sel :content]}
+                [:div {:ui/part [sel :list]}
+                 [:div {:ui/part [sel :item {:value :a :label "Alpha"}]} "Alpha"]
+                 [:div {:ui/part [sel :item {:value :b :label "Beta"}]} "Beta"]]]))
+
+         [:div {:data-test "tp-vp" :ui/part [tvp :viewport]}
+          (sg/each toast-list :id [{:keys [id title tone duration]}]
+            (<< [:div {:data-test (str "tp-item-" id) :ui/part [tvp :item {:id id :tone tone :duration duration}]}
+                 [:span title]
+                 (ui/when-present [tvp :progress {:id id :duration duration}]
+                   (<< [:div {:data-test (str "tp-prog-" id) :ui/part [tvp :progress {:id id :duration duration}]}]))]))]])))
+
+(deftest dialog-viewport-toast-progress-and-popup-modality-test
+  (let [refs-atom (atom {})
+        {:keys [rt-ref q unmount!]}
+        (mount-test! nil
+          #(toast/init! % {:default-duration 3000})
+          (ui-dialog-viewport-toast-progress-modality-harness refs-atom))]
+    (t/async done
+      (run-steps! done unmount!
+        [(fn []
+           ;; 1. Dialog :viewport hosts Top Layer and sets data-viewport on :content
+           (.click (q "[data-test='dv-trig']"))
+           (wait-ms 40))
+
+         (fn []
+           (let [^js vp (q "[data-test='dv-viewport']")
+                 ^js content (q "[data-test='dv-content']")]
+             (is (some? vp))
+             (is (some? content))
+             (is (= "manual" (.getAttribute vp "popover")) "viewport is promoted to Top Layer host")
+             (is (.hasAttribute content "data-viewport") "content carries data-viewport inside viewport")
+             (.click (q "[data-test='dv-close']"))
+             (wait-ms 40)))
+
+         (fn []
+           (is (nil? (q "[data-test='dv-viewport']")) "viewport unmounts on dialog close")
+
+           ;; 2. Toast :progress renders with --toast-duration for timed toasts, omitted for persistent toasts
+           (toast/add! rt-ref {:id "timed" :title "Timed" :duration 2500})
+           (toast/add! rt-ref {:id "sticky" :title "Sticky" :duration js/Infinity})
+           (wait-ms 40))
+
+         (fn []
+           (let [^js item (q "[data-test='tp-item-timed']")
+                 ^js prog (q "[data-test='tp-prog-timed']")]
+             (is (some? prog) "timed toast renders :progress slot")
+             (is (= "2500ms" (.. item -style (getPropertyValue "--toast-duration"))))
+             (is (= "2500ms" (.. prog -style (getPropertyValue "--toast-duration"))))
+             (is (= "true" (.getAttribute prog "aria-hidden")))
+             (is (nil? (q "[data-test='tp-prog-sticky']")) "infinite-duration toast omits :progress"))
+           (toast/clear! rt-ref)
+
+           ;; 3. Select popup tracks data-modality (keyboard -> pointer -> keyboard)
+           (ui/open! (:sel @refs-atom) {:opener :keyboard})
+           (wait-ms 40))
+
+         (fn []
+           (let [^js sc (q "[data-test='mod-sel-content']")]
+             (is (= "keyboard" (.getAttribute sc "data-modality")) "starts in keyboard modality")
+             (.dispatchEvent sc (js/PointerEvent. "pointermove" #js {:clientX 10 :clientY 10 :pointerType "mouse" :bubbles true}))
+             (.dispatchEvent sc (js/PointerEvent. "pointermove" #js {:clientX 20 :clientY 10 :pointerType "mouse" :bubbles true}))
+             (is (= "pointer" (.getAttribute sc "data-modality")) "pointer move >2px switches to pointer modality")
+             (dispatch-key! sc "ArrowDown")
+             (is (= "keyboard" (.getAttribute sc "data-modality")) "keydown switches back to keyboard modality")))]))))

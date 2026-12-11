@@ -96,6 +96,7 @@
           pop (popup/create-popup ctx
                 {:preset :combobox
                  :trigger-slot :input
+                 :modality-keys (fn [] [(el-fn :input)])
                  :contains? (fn [target _]
                               (boolean
                                 (or (when-let [t (el-fn :trigger)] (dom/composed-contains? t target))

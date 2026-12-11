@@ -1,6 +1,6 @@
 # `shadow.grove.ui` — Headless UI Primitives for ClojureScript & Shadow-Grove
 
-`shadow.grove.ui` is an idiomatic ClojureScript port of the behavioral architecture of [`@ui-sdk/core`](https://www.npmjs.com/package/@ui-sdk/core) (`0.1.0-beta.24`), adapted for persistent Clojure data structures, Shadow-Grove (`defc`, `ref`, `hook`, `bind`, `sg/watch`, `sg/each`, `deftx`), and Shadow-CSS.
+`shadow.grove.ui` is an idiomatic ClojureScript port of the behavioral architecture of [`@ui-sdk/core`](https://www.npmjs.com/package/@ui-sdk/core) (initially ported from `0.1.0-beta.24`, synced through upstream commit `12379238` / post `0.1.0-beta.25`), adapted for persistent Clojure data structures, Shadow-Grove (`defc`, `ref`, `hook`, `bind`, `sg/watch`, `sg/each`, `deftx`), and Shadow-CSS.
 
 Its core rule is **separation of behavior from presentation**:
 - Primitives own **state machines, keyboard navigation, WAI-ARIA semantics, focus management, Top-Layer stacking, collision positioning, and exit-animation lifecycle**.
@@ -275,7 +275,13 @@ Every slot function receives `part`:
 
 ---
 
-## 4. Porting Guide & `@ui-sdk/core` (`0.1.0-beta.24`) Cross-Reference
+## 4. Porting Guide & `@ui-sdk/core` Cross-Reference
+
+> **Upstream sync checkpoint:** `123792385d262fed6243714fc47d47025ed40097` (2026-12-10, 9 commits past `@ui-sdk/core@0.1.0-beta.25`, `#2169`).
+> To audit newer upstream changes in `packages/core`, run:
+> ```bash
+> git -C ~/oss/ui log 12379238..HEAD --oneline -- packages/core/src
+> ```
 
 ### 4.1 Foundation Mapping
 

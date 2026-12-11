@@ -65,6 +65,7 @@
              :moves-focus? true
              :trap-focus? false
              :shield? false
+             :close-watcher? true
              :close-on-focus-out? true}
    :dialog {:role "dialog"
             :haspopup "dialog"
@@ -74,6 +75,7 @@
             :moves-focus? true
             :trap-focus? true
             :shield? true
+            :close-watcher? true
             :close-on-focus-out? false}
    :alert-dialog {:role "alertdialog"
                   :haspopup "dialog"
@@ -83,6 +85,7 @@
                   :moves-focus? true
                   :trap-focus? true
                   :shield? true
+                  :close-watcher? true
                   :close-on-focus-out? false}
    :drawer {:role "dialog"
             :haspopup "dialog"
@@ -92,6 +95,7 @@
             :moves-focus? true
             :trap-focus? true
             :shield? true
+            :close-watcher? true
             :close-on-focus-out? false}
    :select {:role "listbox"
             :haspopup "listbox"
@@ -103,6 +107,8 @@
             :moves-focus? true
             :trap-focus? false
             :shield? false
+            :close-watcher? true
+            :modality? true
             :close-on-focus-out? false}
    :combobox {:role "listbox"
               :haspopup "listbox"
@@ -114,6 +120,8 @@
               :moves-focus? false
               :trap-focus? false
               :shield? false
+              :close-watcher? true
+              :modality? true
               :close-on-focus-out? false}
    :tooltip {:role "tooltip"
              :haspopup nil
@@ -126,7 +134,54 @@
              :trap-focus? false
              :shield? false
              :hover? true
+             :close-watcher? false
              :close-on-focus-out? false}})
+
+(defonce ^:private close-watcher-answering (volatile! nil))
+
+(defn watch-close!
+  "Listens for Android Back via `CloseWatcher` (when available on Android).
+   `on-close!` receives the cancel event and returns truthy if the popup stayed open
+   (preventing navigation back). Returns a cleanup fn or nil."
+  [env on-close!]
+  (let [Watcher (when (exists? js/CloseWatcher) js/CloseWatcher)]
+    (when (and Watcher (dom/is-android?))
+      (let [stopped? (volatile! false)
+            watcher-ref (volatile! nil)
+            watch! (fn watch! []
+                     (when-not @stopped?
+                       (when-let [^js w (try (Watcher.) (catch :default _ nil))]
+                         (vreset! watcher-ref w)
+                         (let [answered? (volatile! false)]
+                           (.addEventListener w "cancel"
+                             (fn [^js ev]
+                               (let [first? (nil? @close-watcher-answering)]
+                                 (when first?
+                                   (let [rewatch (volatile! [])]
+                                     (vreset! close-watcher-answering rewatch)
+                                     (js/setTimeout
+                                       (fn []
+                                         (vreset! close-watcher-answering nil)
+                                         (doseq [rw (rseq @rewatch)] (rw)))
+                                       0)))
+                                 (if (and first?
+                                          (>= (- (.now js/performance) (layers/last-escape-at env)) 100.0))
+                                   (do
+                                     (vreset! answered? true)
+                                     (when (on-close! ev)
+                                       (.preventDefault ev)))
+                                   (.preventDefault ev)))))
+                           (.addEventListener w "close"
+                             (fn [_]
+                               (when-not @answered?
+                                 (when-let [rw @close-watcher-answering]
+                                   (vswap! rw conj watch!)))))))))]
+        (watch!)
+        (fn []
+          (vreset! stopped? true)
+          (when-let [^js w @watcher-ref]
+            (vreset! watcher-ref nil)
+            (try (.destroy w) (catch :default _))))))))
 
 (defn popup-state
   "Returns initial persistent state map for any popup-backed primitive."
@@ -215,7 +270,9 @@
   (field on-open-change-fn nil)
   (field on-show-fn nil)
   (field contains-fn nil)
+  (field modality-keys-fn nil)
   (field content-el nil)
+  (field viewport-el nil)
   (field backdrop-el nil)
   (field arrow-el nil)
   (field ^boolean backdrop-open? false)
@@ -255,6 +312,7 @@
       (set! on-open-change-fn on-open-change)
       (set! on-show-fn on-show)
       (set! contains-fn (:contains? opts))
+      (set! modality-keys-fn (:modality-keys opts))
       (set! was-open? (boolean (:open? (store/store-get st))))
       (let [unsub-open
             (store/store-subscribe st
@@ -284,7 +342,7 @@
             (unsub-open)
             (when stop-exit (stop-exit))
             (.run-cleanups! this)
-            (hide-top-layer! content-el)
+            (hide-top-layer! (or viewport-el content-el))
             (hide-top-layer! backdrop-el))))))
 
   Object
@@ -311,6 +369,22 @@
     (let [tk (:trigger (store/store-get store))]
       (or (when (some? tk) (element-fn trigger-slot tk))
           (element-fn trigger-slot))))
+
+  (host-el [_ ^js el]
+    (if (and viewport-el el (dom/composed-contains? viewport-el el))
+      viewport-el
+      el))
+
+  (bind-viewport! [this ^js el]
+    (set! viewport-el el)
+    (store/store-set! store {:viewport? true})
+    (when (and (:open? (store/store-get store)) content-el)
+      (.attach-open! this content-el backdrop-el (props-fn content-slot)))
+    (fn []
+      (when (identical? viewport-el el)
+        (set! viewport-el nil)
+        (store/store-set! store {:viewport? false})
+        (hide-top-layer! el))))
 
   (arrow-el-now [_]
     (or arrow-el (element-fn arrow-slot)))
@@ -366,13 +440,15 @@
           trap? (.effective-trap? this)
           trig (.trigger-el this)
           env (:env ctx)
+          ^js host (.host-el this el)
           parent-layer (if trig
                          (layers/find-layer trig env)
                          ;; Triggerless dialog/drawer nests under the topmost open layer containing it
                          (some (fn [layer]
                                  (when-let [^js lel (:el layer)]
                                    (when (and (not (identical? lel el))
-                                              (dom/composed-contains? lel el))
+                                              (not (identical? lel host))
+                                              (dom/composed-contains? lel host))
                                      layer)))
                            (rseq (layers/active-layers env))))]
       (when (and bd-el (not backdrop-open?))
@@ -380,8 +456,10 @@
         (.removeAttribute bd-el "hidden")
         (show-top-layer! bd-el)
         (add-cleanup! (layers/animate-in! bd-el)))
+      (when (and host (not (identical? host el)))
+        (.removeAttribute host "hidden"))
       (.removeAttribute el "hidden")
-      (show-top-layer! el)
+      (show-top-layer! host)
       (layers/raise-persistent-layers! env)
       (when (and (:positioned? cfg) (not (:inline? content-props)))
         (add-cleanup!
@@ -478,9 +556,22 @@
               (when-let [t @recover-timer]
                 (js/clearTimeout t)
                 (vreset! recover-timer nil))))))
+      (when (:modality? cfg)
+        (add-cleanup!
+          (dom/track-modality! el (dom/modality-of opener)
+            (fn []
+              (if (fn? modality-keys-fn)
+                (modality-keys-fn)
+                [(.trigger-el this)])))))
+      (when (:close-watcher? cfg)
+        (add-cleanup!
+          (watch-close! env
+            (fn [ev]
+              (p/-popup-dismiss! this :back {:event ev :focus? true})
+              (boolean (:open? (store/store-get store)))))))
       (when modal?
         (add-cleanup! (layers/lock-scroll!))
-        (add-cleanup! (layers/inert-outside! [el bd-el] env)))
+        (add-cleanup! (layers/inert-outside! [host el bd-el] env)))
       (add-cleanup!
         (layers/push-layer!
           {:parent parent-layer
@@ -521,7 +612,9 @@
   (close-visuals! [this]
     (set! backdrop-open? false)
     (let [^js el content-el
-          ^js bd backdrop-el]
+          ^js vp viewport-el
+          ^js bd backdrop-el
+          ^js host (.host-el this el)]
       (if-not el
         (do
           (.run-cleanups! this)
@@ -535,7 +628,9 @@
                 (set! stop-exit nil)
                 ;; Hide before leaving Top Layer so elements with CSS display don't flash out of layer
                 (.setAttribute el "hidden" "")
-                (hide-top-layer! el)
+                (when (and vp (not (identical? vp el)))
+                  (.setAttribute vp "hidden" ""))
+                (hide-top-layer! host)
                 (when bd
                   (.setAttribute bd "hidden" "")
                   (hide-top-layer! bd))
@@ -635,9 +730,10 @@
       (.attach-open! this el backdrop-el (:props part)))
     (fn []
       (when (identical? content-el el)
-        (set! content-el nil)
-        (.run-cleanups! this)
-        (hide-top-layer! el))))
+        (let [^js host (.host-el this el)]
+          (set! content-el nil)
+          (.run-cleanups! this)
+          (hide-top-layer! host)))))
 
   (-popup-bind-backdrop [_ ^js el _part]
     (set! backdrop-el el)
@@ -780,6 +876,24 @@
            (fn []
              (when (instance? PopupController api)
                (.unbind-arrow! ^PopupController api el))))})
+
+(defn popup-viewport-slot
+  "Scrolling viewport wrapper slot for Dialogs. When bound around `:content`, enters the Top Layer
+   as the popover host so tall dialogs scroll cleanly over the page."
+  []
+  {:present (fn [state {:keys [props]}]
+              (boolean (or (:mounted? state) (:keep-mounted? props))))
+   :state (fn [state _]
+            {:open? (:open? state)
+             :mounted? (:mounted? state)})
+   :attrs (fn [state _]
+            (merge
+              {:hidden (when-not (:mounted? state) true)}
+              (store/open-attrs (:open? state))))
+   :bind (fn [^js el {:keys [api]}]
+           (if (instance? PopupController api)
+             (.bind-viewport! ^PopupController api el)
+             (fn [])))})
 
 (defn popup-backdrop-slot []
   {:present (fn [state {:keys [props]}]

@@ -39,6 +39,12 @@
     (= "rtl" (.-direction (js/getComputedStyle el)))
     false))
 
+(defn is-android? []
+  (boolean
+    (and (exists? js/navigator)
+         (string? (.-userAgent js/navigator))
+         (re-find #"(?i)android" (.-userAgent js/navigator)))))
+
 (defn css-supports?
   "Safely checks `CSS.supports(prop, value)` even in environments where `CSS` or `CSS.supports` is absent."
   [prop value]
@@ -314,6 +320,97 @@
       (.focus el #js {:preventScroll (boolean prevent-scroll?)})
       (finally
         (swap! modality-state assoc :programmatic-focus? false)))))
+
+(defn modality-of
+  "Normalizes an opener/source keyword (:mouse, :touch, :pen, :pointer, :hover -> :pointer; else :keyboard)."
+  [opener]
+  (if (contains? #{:pointer :touch :hover :mouse :pen} opener)
+    :pointer
+    :keyboard))
+
+(defn track-modality!
+  "Writes `data-modality` (\"keyboard\" or \"pointer\") on `el` starting from `initial`
+   (:keyboard or :pointer), updating on non-modifier keydowns on `el` (or elements returned by
+   optional `keys-fn`) and pointer presses or >2px pointer moves on `el`. Returns a cleanup fn."
+  ([^js el initial] (track-modality! el initial nil))
+  ([^js el initial keys-fn]
+   (if-not el
+     (fn [])
+     (let [cur (volatile! nil)
+           last-pt (volatile! nil)
+           write! (fn [m]
+                    (when (not= @cur m)
+                      (vreset! cur m)
+                      (.setAttribute el "data-modality" (name m))))
+           _ (write! (modality-of initial))
+           on-key (fn [^js ev]
+                    (let [k (.-key ev)]
+                      (when-not (or (.-metaKey ev)
+                                    (.-ctrlKey ev)
+                                    (contains? #{"Meta" "Control" "Alt" "Shift"} k))
+                        (let [path (when (fn? (.-composedPath ev)) (array-seq (.composedPath ev)))
+                              in-el? (if path (some #(identical? % el) path) (composed-contains? el (.-target ev)))
+                              in-keys? (and (fn? keys-fn)
+                                            (some (fn [^js own]
+                                                    (when own
+                                                      (if path
+                                                        (some #(identical? % own) path)
+                                                        (composed-contains? own (.-target ev)))))
+                                              (keys-fn)))]
+                          (when (or in-el? in-keys?)
+                            (write! :keyboard))))))
+           on-down (fn [^js ev]
+                     (when (not= :virtual (source-of ev))
+                       (write! :pointer)))
+           on-move (fn [^js ev]
+                     (let [x (.-clientX ev)
+                           y (.-clientY ev)
+                           prev @last-pt
+                           moved? (and prev (> (js/Math.hypot (- x (:x prev)) (- y (:y prev))) 2.0))]
+                       (vreset! last-pt {:x x :y y})
+                       (when moved?
+                         (write! :pointer))))
+           roots (if (fn? keys-fn)
+                   (into [] (distinct) (remove nil? [(when (fn? (.-getRootNode el)) (.getRootNode el))
+                                                     (.-ownerDocument el)]))
+                   [el])
+           offs (into [(on el "pointerdown" on-down true)
+                       (on el "pointermove" on-move true)]
+                      (map (fn [^js r] (on r "keydown" on-key true)))
+                      roots)]
+       (fn []
+         (doseq [off offs] (when off (off)))
+         (.removeAttribute el "data-modality"))))))
+
+(defn track-inline-modality!
+  "Tracks `data-modality` on an inline (always-mounted) list `el` only while focus is inside it."
+  [^js el]
+  (if-not el
+    (fn [])
+    (do
+      (track-input!)
+      (let [stop-ref (volatile! nil)
+            end! (fn []
+                   (when-let [s @stop-ref]
+                     (vreset! stop-ref nil)
+                     (s)))
+            start! (fn []
+                     (end!)
+                     (vreset! stop-ref (track-modality! el (modality-of (current-source)))))
+            on-in (fn [^js ev]
+                    (when-not (composed-contains? el (.-relatedTarget ev))
+                      (start!)))
+            on-out (fn [^js ev]
+                     (when-not (composed-contains? el (.-relatedTarget ev))
+                       (end!)))
+            u1 (on el "focusin" on-in nil)
+            u2 (on el "focusout" on-out nil)]
+        (when (composed-contains? el (active-element))
+          (start!))
+        (fn []
+          (when u1 (u1))
+          (when u2 (u2))
+          (end!))))))
 
 (defn restore-focus! [^js el]
   (move-focus! el {:prevent-scroll? true}))
