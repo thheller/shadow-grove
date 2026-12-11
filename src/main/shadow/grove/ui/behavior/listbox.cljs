@@ -243,6 +243,19 @@
       (when el (dom/element-label el))
       (if (keyword? key) (name key) (str key))))
 
+(defonce ^:private suppress-scroll? (volatile! false))
+
+(defn without-scroll
+  "Runs `(f)` with listbox `scrollIntoView` suppressed (used for pointer hover highlights so
+   hovering never fights mouse-wheel scrolling)."
+  [f]
+  (let [prev @suppress-scroll?]
+    (vreset! suppress-scroll? true)
+    (try
+      (f)
+      (finally
+        (vreset! suppress-scroll? prev)))))
+
 (modern/defclass Listbox
   (field ctx)
   (field inst-id)
@@ -255,6 +268,8 @@
   (field query-fn)
   (field filter-fn)
   (field ^Typeahead typeahead)
+  (field listed-query nil)
+  (field ^number scroll-raf 0)
 
   (constructor [this init-ctx opts]
     (let [{:keys [slot key focus loop? query filter]
@@ -277,14 +292,35 @@
       (set! query-fn query)
       (set! filter-fn filter)
       (set! typeahead ta)
-      (on-destroy #(.reset-buf! ta))))
+      (set! listed-query ::unset)
+      (set! scroll-raf 0)
+      (on-destroy
+        (fn []
+          (.reset-buf! ta)
+          (when (and (pos? scroll-raf) (exists? js/cancelAnimationFrame))
+            (js/cancelAnimationFrame scroll-raf)
+            (set! scroll-raf 0))))))
 
   Object
-  (scroll-to! [_ item-key]
-    (when (some? item-key)
-      (when-let [^js el (element-fn slot item-key)]
-        (when (fn? (.-scrollIntoView el))
-          (.scrollIntoView el #js {:block "nearest"})))))
+  (scroll-to! [this item-key]
+    (when (and (some? item-key) (not @suppress-scroll?))
+      (let [cur-q (query-fn)
+            rerendering? (and (not= listed-query ::unset)
+                              (not= cur-q listed-query))]
+        (set! listed-query cur-q)
+        (if (and rerendering? (exists? js/requestAnimationFrame))
+          (when (zero? scroll-raf)
+            (set! scroll-raf
+              (js/requestAnimationFrame
+                (fn []
+                  (set! scroll-raf 0)
+                  (when-let [hi (get (store/store-get store) hi-key)]
+                    (when-let [^js el (element-fn slot hi)]
+                      (when (and (.-isConnected el) (fn? (.-scrollIntoView el)))
+                        (.scrollIntoView el #js {:block "nearest"}))))))))
+          (when-let [^js el (element-fn slot item-key)]
+            (when (fn? (.-scrollIntoView el))
+              (.scrollIntoView el #js {:block "nearest"})))))))
 
   p/IListbox
   (-option-id [_ item-key]

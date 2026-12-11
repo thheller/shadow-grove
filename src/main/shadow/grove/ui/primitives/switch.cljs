@@ -31,6 +31,7 @@
               [:span {:ui/part [sw :thumb]}]])))"
   (:require
     [shadow.cljs.modern :as modern]
+    [shadow.grove.ui.dom :as dom]
     [shadow.grove.ui.protocols :as p]
     [shadow.grove.ui.store :as store]))
 
@@ -78,11 +79,13 @@
                 {:checked? (:checked? state)
                  :disabled? (:disabled? state)
                  :read-only? (:read-only? state)})
-       :attrs (fn [state _]
-                (let [{:keys [checked? disabled? read-only?]} state]
+       :attrs (fn [state {:keys [el]}]
+                (let [{:keys [checked? disabled? read-only?]} state
+                      other? (= :other (dom/button-element el))]
                   (merge
                     {:type "button"
-                     :tabindex (if disabled? nil "0")
+                     ;; Native buttons are tab stops already; preserve any author-supplied tabindex on them.
+                     :tabindex (when (and other? (not disabled?)) "0")
                      :aria-checked (if checked? "true" "false")
                      :aria-readonly (when read-only? "true")
                      :disabled (when disabled? true)

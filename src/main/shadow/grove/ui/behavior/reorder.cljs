@@ -140,6 +140,7 @@
 (modern/defclass ReorderBehavior
   (field env)
   (field store)
+  (field props-fn)
   (field value-key)
   (field draft-key)
   (field orientation-fn)
@@ -160,6 +161,7 @@
           dk (or (:draft opts) :reorder-draft)]
       (set! env (:env ctx))
       (set! store st)
+      (set! props-fn (:props ctx))
       (set! value-key vk)
       (set! draft-key dk)
       (set! orientation-fn (or (:orientation opts) (constantly :vertical)))
@@ -222,7 +224,10 @@
 
   (is-disabled? [_ k]
     (when-let [entry (get items-map k)]
-      (boolean (and (fn? disabled-fn) (disabled-fn entry)))))
+      (let [live-props (or (when (and props-fn (:slot entry))
+                             (props-fn (:slot entry) k))
+                           (:props entry))]
+        (boolean (and (fn? disabled-fn) (disabled-fn (assoc entry :props live-props)))))))
 
   (grab! [this k pointer?]
     (let [cur-ord (vec (.value dm))]
@@ -362,7 +367,7 @@
 
   (bind [_ ^js el part]
     (let [k (:key part)
-          entry {:key k :el el :props (:props part)}]
+          entry {:key k :el el :slot (:slot part) :props (:props part)}]
       (set! items-map (assoc items-map k entry))
       (fn []
         (when (identical? (:el (get items-map k)) el)
@@ -388,7 +393,10 @@
           (if-not cur
             (if (or mod? (and (not= ev-key " ") (not= ev-key "Enter")) (not (.grab! this k false)))
               false
-              (do (.preventDefault event) true))
+              (do
+                (.preventDefault event)
+                (.cancel-when-focus-leaves! dm k)
+                true))
             (cond
               (= ev-key "Tab")
               (do (.cancel! dm false) true)
@@ -424,11 +432,14 @@
         (let [next-ord (moved-to ord k idx)]
           (if (= next-ord ord)
             false
-            (if-not (set-fn next-ord {:reason :imperative})
-              false
-              (do
-                (.say! this :drop k next-ord 1)
-                true))))))))
+            (dnd/keeping-focus
+              #(.element-for this k)
+              (fn []
+                (if-not (set-fn next-ord {:reason :imperative})
+                  false
+                  (do
+                    (.say! this :drop k next-ord 1)
+                    true))))))))))
 
 (defn create-reorder
   "Creates a `ReorderBehavior` for pointer & keyboard list/grid reordering.

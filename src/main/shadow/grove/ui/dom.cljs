@@ -39,6 +39,14 @@
     (= "rtl" (.-direction (js/getComputedStyle el)))
     false))
 
+(defn css-supports?
+  "Safely checks `CSS.supports(prop, value)` even in environments where `CSS` or `CSS.supports` is absent."
+  [prop value]
+  (boolean
+    (and (exists? js/CSS)
+         (fn? (.-supports js/CSS))
+         (.supports js/CSS prop value))))
+
 (defn supports-top-layer? []
   (and (exists? js/HTMLElement)
        (fn? (.-showPopover (.-prototype js/HTMLElement)))))
@@ -239,22 +247,56 @@
                   (zero? (.-height e))
                   (zero? (.-pressure e)))))))
 
+(defonce ^:private source-override (volatile! nil))
+
+(defn with-source
+  "Runs `(f)` while forcing `source-of` to return `src` (used when synthesizing clicks from keys)."
+  [src f]
+  (let [prev @source-override]
+    (vreset! source-override src)
+    (try
+      (f)
+      (finally
+        (vreset! source-override prev)))))
+
+(defn keyboard-context-menu?
+  "True when a `contextmenu` event was triggered from the keyboard (Shift+F10 or ContextMenu key)."
+  [^js e]
+  (boolean
+    (and e
+         (= "contextmenu" (.-type e))
+         (not= 2 (.-button e))
+         (not (.-ctrlKey e))
+         (not= "touch" (.-pointerType e))
+         (not= "pen" (.-pointerType e)))))
+
 (defn source-of
   "Infers input modality keyword (:keyboard, :mouse, :touch, :pen, :virtual, :programmatic)
    from a DOM event or recent global modality."
   [^js event]
   (track-input!)
-  (cond
-    (nil? event) :programmatic
-    (instance? js/KeyboardEvent event) :keyboard
-    (synthetic-pointer-event? event) (if (:keyboard? @modality-state) :keyboard :virtual)
-    (some? (.-pointerType event)) (case (.-pointerType event)
-                                    "touch" :touch
-                                    "pen" :pen
-                                    "mouse" :mouse
-                                    (or (:last-source @modality-state) :mouse))
-    (instance? js/MouseEvent event) (if (= :touch (:last-source @modality-state)) :touch :mouse)
-    :else (or (:last-source @modality-state) :programmatic)))
+  (or @source-override
+      (cond
+        (nil? event) :programmatic
+        (instance? js/KeyboardEvent event) :keyboard
+        (keyboard-context-menu? event) :keyboard
+        (synthetic-pointer-event? event) (if (:keyboard? @modality-state) :keyboard :virtual)
+        (some? (.-pointerType event)) (case (.-pointerType event)
+                                        "touch" :touch
+                                        "pen" :pen
+                                        "mouse" :mouse
+                                        (or (:last-source @modality-state) :mouse))
+        (instance? js/MouseEvent event) (if (= :touch (:last-source @modality-state)) :touch :mouse)
+        :else (or (:last-source @modality-state) :programmatic))))
+
+(defn current-source
+  "Returns the current global input modality source (:keyboard, :mouse, :touch, :pen, :programmatic)."
+  []
+  (track-input!)
+  (let [st @modality-state]
+    (if (:keyboard? st)
+      :keyboard
+      (or (:last-source st) :programmatic))))
 
 (defn focus-from-keyboard? []
   (track-input!)
@@ -502,10 +544,42 @@
       (set! (.-value el) next-val))
     (.setAttribute el aname next-val)))
 
+(defn button-type-value? [v]
+  (or (= v "button") (= v "submit") (= v "reset")))
+
+(defn takes-button-type?
+  "True when `el` accepts a button `type` attribute (`<button>`, `<input>`, or custom element)."
+  [^js el]
+  (let [tag (when el (.-localName el))]
+    (boolean
+      (and (string? tag)
+           (or (= "button" tag)
+               (= "input" tag)
+               (str/includes? tag "-"))))))
+
+(defn authored-attr?
+  "True when `el` currently has attribute `attr-kw` set by the author rather than a primitive channel."
+  [^js el attr-kw]
+  (boolean
+    (when el
+      (let [cur (.getAttribute el (name attr-kw))]
+        (when (some? cur)
+          (if-let [ch-atom (.get channel-store el)]
+            (let [st (normalize-el-state @ch-atom)]
+              (or (contains? (:author-owned st) attr-kw)
+                  (not= cur (get (:applied st) attr-kw))))
+            true))))))
+
 (defn apply-channel! [^js el attrs-map channel release?]
   (when el
     (let [existing-atom (.get channel-store el)
-          raw-next-attrs (if release? {} (normalize-attrs-map attrs-map))
+          raw-next-attrs0 (if release? {} (normalize-attrs-map attrs-map))
+          ;; Drop button :type ("button"/"submit"/"reset") from elements that don't take one (e.g. <div>, <a>)
+          raw-next-attrs (if (and (contains? raw-next-attrs0 :type)
+                                  (button-type-value? (:type raw-next-attrs0))
+                                  (not (takes-button-type? el)))
+                           (dissoc raw-next-attrs0 :type)
+                           raw-next-attrs0)
           raw-next-style (if release? {} (normalize-style-map (:style attrs-map)))]
       (when (or existing-atom (seq raw-next-attrs) (seq raw-next-style))
         (let [ch-atom (or existing-atom (get-el-channels el))
@@ -574,6 +648,18 @@
                      :applied (:applied st)
                      :next-attrs raw-next-attrs}
                     touched-attrs)
+
+                  ;; An authored non-blank aria-label takes precedence over a primitive-generated aria-labelledby
+                  author-label (when (contains? next-attrs :aria-labelledby)
+                                 (let [cur-al (.getAttribute el "aria-label")]
+                                   (when (and (some? cur-al)
+                                              (not (str/blank? cur-al))
+                                              (or (contains? author-owned :aria-label)
+                                                  (not= cur-al (get applied :aria-label))))
+                                     cur-al)))
+                  next-attrs (if author-label
+                               (dissoc next-attrs :aria-labelledby)
+                               next-attrs)
 
                   style-baseline
                   (reduce
@@ -714,7 +800,7 @@
         (.setAttribute region "aria-atomic" "true")
         (.setAttribute region "data-ui-sdk-announcer" (if (= prio-str "assertive") "assertive" ""))
         (set! (.. region -style -cssText)
-          "position:fixed;width:1px;height:1px;margin:-1px;padding:0;border:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap")
+          "position:fixed;inset:0;width:1px;height:1px;margin:-1px;padding:0;border:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap")
         (.append (.-body doc) region)
         (aset found prio-str region)
         region))))
@@ -724,6 +810,8 @@
       (when-not (identical? state-atom default-announcer)
         (:fn @default-announcer))))
 
+(defonce ^:private announcer-region-timers (js/WeakMap.))
+
 (defn- announce-impl! [target text {:keys [priority doc] :or {priority :polite}}]
   (when (and (string? text) (seq text))
     (let [state-atom (announcer-state-of target)]
@@ -732,15 +820,25 @@
         (let [^js d (or doc (when (exists? js/document) js/document))]
           (when (and d (.-body d))
             (let [^js region (ensure-live-region! d priority)
-                  prio-kw (if (= priority :assertive) :assertive :polite)]
+                  timers (or (.get announcer-region-timers region)
+                             (let [t #js {:pending nil :clearing nil}]
+                               (.set announcer-region-timers region t)
+                               t))]
               (set! (.-textContent region) "")
-              (when-let [t (get-in @state-atom [:timers prio-kw])]
-                (js/clearTimeout t))
-              (swap! state-atom assoc-in [:timers prio-kw]
+              (when (.-pending timers) (js/clearTimeout (.-pending timers)))
+              (when (.-clearing timers) (js/clearTimeout (.-clearing timers)))
+              (set! (.-clearing timers) nil)
+              (set! (.-pending timers)
                 (js/setTimeout
                   (fn []
-                    (swap! state-atom update :timers dissoc prio-kw)
-                    (set! (.-textContent region) text))
+                    (set! (.-pending timers) nil)
+                    (set! (.-textContent region) text)
+                    (set! (.-clearing timers)
+                      (js/setTimeout
+                        (fn []
+                          (set! (.-clearing timers) nil)
+                          (set! (.-textContent region) ""))
+                        7000)))
                   100)))))))))
 
 (defn- announce-fx-handler [{::sg/keys [runtime-ref]} [text opts]]
@@ -815,7 +913,7 @@
   (cond
     (nil? el) :unknown
     (= "BUTTON" (.-tagName el)) :button
-    (and (fn? (.-matches el)) (.matches el "a[href]")) :link
+    (and (fn? (.-matches el)) (.matches el "a[href], [role=link]")) :link
     :else :other))
 
 (defn button-element-attrs
@@ -838,9 +936,11 @@
 
 (defn synthesize-key-click! [^js el]
   (when el
-    (if (fn? (.-click el))
-      (.click el)
-      (.dispatchEvent el (js/MouseEvent. "click" #js {:bubbles true :cancelable true})))))
+    (with-source :keyboard
+      (fn []
+        (if (fn? (.-click el))
+          (.click el)
+          (.dispatchEvent el (js/MouseEvent. "click" #js {:bubbles true :cancelable true})))))))
 
 (defn button-keydown!
   "Synthesizes click on Enter and prevents Space scroll for non-native `:other` button elements."

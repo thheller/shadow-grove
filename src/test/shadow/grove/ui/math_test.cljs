@@ -92,7 +92,9 @@
                   {:side :bottom :align :start :side-offset 6})]
         (is (= :bottom (:side res)))
         (is (= 200.0 (:x res)))
-        (is (= 142.0 (:y res)))))
+        (is (= 142.0 (:y res)))
+        ;; Transform origin sits on anchor's bottom edge across the 6px side-offset (-6px from popup top)
+        (is (= [0.0 -6.0] (:transform-origin res)))))
 
     (testing "flips from bottom to top when near bottom edge of viewport"
       (let [res (math/compute-placement
@@ -101,7 +103,9 @@
                   vp
                   {:side :bottom :align :start :side-offset 6 :collision-padding 8})]
         (is (= :top (:side res)))
-        (is (< (:y res) 520.0))))
+        (is (< (:y res) 520.0))
+        ;; Transform origin sits on anchor's top edge across the 6px side-offset (186px from popup top)
+        (is (= [0.0 186.0] (:transform-origin res)))))
 
     (testing "clamps horizontally inside viewport collision padding"
       (let [res (math/compute-placement

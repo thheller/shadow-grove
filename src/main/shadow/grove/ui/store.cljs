@@ -72,6 +72,8 @@
   #{:aria-label
     :aria-labelledby
     :aria-description
+    :aria-roledescription
+    :aria-valuetext
     :title
     :autocomplete
     :autocapitalize
@@ -94,17 +96,29 @@
     :headers})
 
 (defn yield-to-author
-  "Drops primitive-generated author-owned attributes when `(author-has? attr-kw)` is true."
-  [attrs-map author-has?]
-  (reduce-kv
-    (fn [acc k v]
-      (if (and (some? v)
-               (contains? author-owned-attrs k)
-               (author-has? k))
-        (dissoc acc k)
-        acc))
-    attrs-map
-    attrs-map))
+  "Drops primitive-generated author-owned attributes when `(author-has? attr-kw)` is true.
+   Also drops primitive-generated `:aria-labelledby` when the author supplied a non-blank
+   `:aria-label` (since ARIA gives `aria-labelledby` higher precedence over `aria-label`)."
+  ([attrs-map author-has?]
+   (yield-to-author attrs-map author-has? nil))
+  ([attrs-map author-has? author-val-fn]
+   (let [author-names? (and (author-has? :aria-label)
+                            (or (nil? author-val-fn)
+                                (let [v (author-val-fn :aria-label)]
+                                  (or (not (string? v)) (not (str/blank? v))))))]
+     (reduce-kv
+       (fn [acc k v]
+         (cond
+           (and (some? v) (contains? author-owned-attrs k) (author-has? k))
+           (dissoc acc k)
+
+           (and (= k :aria-labelledby) (some? v) author-names?)
+           (dissoc acc k)
+
+           :else
+           acc))
+       attrs-map
+       attrs-map))))
 
 (defn alias-references
   "Rewrites space-separated ID tokens across all IDREF attributes using `aliases` ({made-id -> dom-id})."

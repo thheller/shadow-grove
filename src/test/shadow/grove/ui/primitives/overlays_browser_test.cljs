@@ -534,8 +534,14 @@
            (let [^js vp (q "[data-test='toast-vp']")
                  ^js inner-btn (q "[data-test='toast-btn-p1']")]
              (is (some? inner-btn))
+             ;; Pointer focus inside toast viewport should NOT freeze timers
+             (.dispatchEvent inner-btn (js/PointerEvent. "pointerdown" #js {:bubbles true :pointerType "mouse"}))
              (dispatch-focus-event! inner-btn "focusin" nil)
-             (is (.hasAttribute vp "data-paused") "focusin pauses toast viewport")
+             (is (not (.hasAttribute vp "data-paused")) "pointer focus does not pause toast viewport")
+             ;; Keyboard focus inside toast viewport pauses timers
+             (.dispatchEvent js/window (js/KeyboardEvent. "keydown" #js {:key "Tab" :bubbles true}))
+             (dispatch-focus-event! inner-btn "focusin" nil)
+             (is (.hasAttribute vp "data-paused") "keyboard focusin pauses toast viewport")
              (let [rem-paused (toast/remaining-ms rt-ref "p1")]
                (is (and (number? rem-paused) (< rem-paused 600) (> rem-paused 120))
                    (str "paused remaining-ms should reflect elapsed time, got: " rem-paused))
@@ -639,11 +645,12 @@
                "deftx (toast/add! tx-env ...) rendered toast via ::toast/fx")
            (is (= "2" (.-textContent (q "[data-test='env-toast-count']")))
                "(toast/items) updated count to 2")
-           ;; 3. Focus inside zero-config viewport pauses env-resolved manager
+           ;; 3. Keyboard focus inside zero-config viewport pauses env-resolved manager
            (let [^js vp (q "[data-test='env-toast-vp']")
                  ^js inner-btn (q "[data-test='env-toast-btn-env-1']")]
+             (.dispatchEvent js/window (js/KeyboardEvent. "keydown" #js {:key "Tab" :bubbles true}))
              (dispatch-focus-event! inner-btn "focusin" nil)
-             (is (.hasAttribute vp "data-paused") "focusin pauses env-resolved viewport")
+             (is (.hasAttribute vp "data-paused") "keyboard focusin pauses env-resolved viewport")
              (let [rem-paused (toast/remaining-ms rt-ref "env-1")]
                (is (and (number? rem-paused) (< rem-paused 700))
                    "remaining-ms via rt-ref reflects paused state")
@@ -695,3 +702,58 @@
          (fn []
            (is (nil? (q "[data-test='env-toast-tx-1']")) "toast/clear! on rt-ref cleared viewport")
            (is (= "0" (.-textContent (q "[data-test='env-toast-count']")))))]))))
+
+(defc ui-popover-inside-modal-dialog-harness [refs-atom]
+  (ref dlg (ui/use dialog/primitive {:default-open? true}))
+  (ref pop (ui/use popover/primitive {:modal? true}))
+  (bind _ (swap! refs-atom assoc :dlg dlg :pop pop))
+  (render
+    (<< [:div
+         [:button {:data-test "outside-page"} "Page"]
+         (ui/when-present [dlg :content]
+           (<< [:div {:data-test "modal-dlg" :ui/part [dlg :content]}
+                [:h2 {:ui/part [dlg :title]} "Modal"]
+                [:button {:data-test "inner-pop-trig" :ui/part [pop :trigger]} "Open Inner"]
+                (ui/when-present [pop :content]
+                  (<< [:div {:data-test "inner-pop" :ui/part [pop :content]} "Inner Popover"]))]))])))
+
+(deftest modal-dialog-survives-inner-popup-outside-press-and-layer-fixes-test
+  (let [refs-atom (atom {})
+        {:keys [q unmount!]} (mount-test! (ui-popover-inside-modal-dialog-harness refs-atom))]
+    (t/async done
+      (run-steps! done unmount!
+        [(fn []
+           (is (true? (ui/open? (:dlg @refs-atom))))
+           (.click (q "[data-test='inner-pop-trig']"))
+           (wait-ms 50))
+
+         (fn []
+           (is (true? (ui/open? (:pop @refs-atom))) "inner modal popover opened")
+           ;; Pressing outside both closes ONLY the inner modal popover, NOT the dialog shield beneath
+           (let [^js page-btn (q "[data-test='outside-page']")]
+             (.dispatchEvent page-btn (js/PointerEvent. "pointerdown" #js {:bubbles true :cancelable true :button 0 :pointerType "mouse"})))
+           (wait-ms 50))
+
+         (fn []
+           (is (false? (ui/open? (:pop @refs-atom))) "inner popover dismissed")
+           (is (true? (ui/open? (:dlg @refs-atom)))
+               "parent modal dialog stays open when inner popup consumed the outside press")
+
+           ;; Quiet live region ([role=status][aria-live=off]) is NOT exempt from modal inerting
+           (let [^js quiet (js/document.createElement "div")]
+             (.setAttribute quiet "role" "status")
+             (.setAttribute quiet "aria-live" "off")
+             (is (false? (layers/live-region? quiet))))
+
+           ;; bind-findable! removes hidden="until-found" when panel becomes shown before re-render
+           (let [^js p (js/document.createElement "div")
+                 shown? (atom false)
+                 stop (layers/bind-findable! p {:shown? #(deref shown?)
+                                                :findable? (constantly true)
+                                                :reveal! (fn [_])})]
+             (is (= "until-found" (.getAttribute p "hidden")))
+             (reset! shown? true)
+             (.check ^js stop)
+             (is (nil? (.getAttribute p "hidden"))
+                 "bind-findable! removes hidden=until-found when panel shows again")
+             (stop)))]))))

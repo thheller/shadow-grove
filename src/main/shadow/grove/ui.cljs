@@ -374,13 +374,26 @@
                  {:spec spec :handle handle :slot slot})))
       {:inst inst :slot slot :props (or props {})})))
 
-(defn native-press-element? [^js el]
+(defn form-field-element? [^js el]
   (let [tag (.-localName el)]
-    (or (= "button" tag)
-        (= "summary" tag)
-        (and (= "a" tag) (.hasAttribute el "href"))
-        (and (= "input" tag)
-             (contains? #{"button" "submit" "reset"} (.-type el))))))
+    (or (= "input" tag)
+        (= "textarea" tag)
+        (= "select" tag)
+        (true? (.-isContentEditable el)))))
+
+(defn native-press-element?
+  "True when `el` natively handles keyboard activation for `key` (or all keys when 1-arg)."
+  ([^js el]
+   (let [tag (.-localName el)]
+     (or (= "button" tag)
+         (= "summary" tag)
+         (form-field-element? el))))
+  ([^js el key]
+   (or (native-press-element? el)
+       (and (= "a" (.-localName el))
+            (.hasAttribute el "href")
+            (or (= key "Enter")
+                (not= "button" (.getAttribute el "role")))))))
 
 (defn element-disabled? [^js el]
   (or (true? (.-disabled el))
@@ -399,27 +412,36 @@
         u2 (when-not (native-press-element? el)
              (dom/on el "keydown"
                (fn [^js e]
-                 (when-not (or (.-defaultPrevented e) (dom/is-composing? e) (element-disabled? el))
-                   (case (.-key e)
-                     "Enter"
-                     (do
-                       (.preventDefault e)
-                       (handler-fn e))
+                 (let [k (.-key e)]
+                   (when (and (identical? (.-target e) el)
+                              (not (.-defaultPrevented e))
+                              (not (dom/is-composing? e))
+                              (not (element-disabled? el))
+                              (not (native-press-element? el k)))
+                     (case k
+                       "Enter"
+                       (do
+                         (.preventDefault e)
+                         (when-not (.-repeat e)
+                           (dom/synthesize-key-click! el)))
 
-                     " "
-                     (do
-                       (.preventDefault e)
-                       (vreset! space-down? true))
+                       " "
+                       (do
+                         (.preventDefault e)
+                         (vreset! space-down? true))
 
-                     nil)))
+                       nil))))
                nil))
         u3 (when-not (native-press-element? el)
              (dom/on el "keyup"
                (fn [^js e]
                  (when (and @space-down? (= " " (.-key e)))
                    (vreset! space-down? false)
-                   (when-not (or (.-defaultPrevented e) (element-disabled? el))
-                     (handler-fn e))))
+                   (when (and (identical? (.-target e) el)
+                              (not (.-defaultPrevented e))
+                              (not (element-disabled? el))
+                              (not (native-press-element? el " ")))
+                     (dom/synthesize-key-click! el))))
                nil))
         u4 (when-not (native-press-element? el)
              (dom/on el "blur"

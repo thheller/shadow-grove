@@ -195,20 +195,39 @@
         0
         (js/Math.round covered)))))
 
+(defn keyboard-open?
+  "True when the on-screen keyboard is open: it covers part of the layout viewport or a field has it open."
+  [^js view size keyboard]
+  (boolean (or (pos? keyboard) (pos? (keyboard-inset view size 0)))))
+
 (defn- make-keyboard-height [^js view]
-  (let [before (volatile! {:width 0.0 :height 0.0})]
+  (let [before (volatile! {:width 0.0 :height 0.0})
+        touch-mql (when (fn? (.-matchMedia view)) (.matchMedia view "(any-pointer: coarse)"))
+        fine-mql (when (fn? (.-matchMedia view)) (.matchMedia view "(pointer: fine)"))
+        outer-ref (volatile! (.-outerHeight view))]
     (fn [{:keys [width height layout-height scale]} ^js event]
       (let [s (double scale)
             now {:width (* (double width) s)
                  :height (* (double height) s)}
             ev-type (when event (.-type event))
             moving? (and (= ev-type "focusout") (keyboard-field? (.-relatedTarget event)))]
-        (if (and (not (keyboard-field? (.-activeElement (.-document view))))
-                 (not moving?))
+        ;; A touch laptop window resizing vertically isn't an on-screen keyboard
+        (when (not= (.-outerHeight view) @outer-ref)
+          (vreset! outer-ref (.-outerHeight view))
+          (when (and fine-mql (.-matches fine-mql) (<= (js/Math.abs (- (:width now) (:width @before))) 1.0))
+            (vreset! before now)))
+        (cond
+          (and touch-mql (not (.-matches touch-mql)))
+          0
+
+          (and (not (keyboard-field? (.-activeElement (.-document view))))
+               (not moving?))
           (do
             (when-not (and ev-type (str/starts-with? ev-type "focus"))
               (vreset! before now))
             0)
+
+          :else
           (do
             (when (> (js/Math.abs (- (:width now) (:width @before))) 1.0)
               (vreset! before {:width (:width now) :height (* (double layout-height) s)}))
@@ -332,7 +351,7 @@
                          (write-px! "--visual-viewport-width" (:width vp))
                          (write-px! "--visual-viewport-height" (:height vp))
                          (write-px! "--visual-viewport-top" (:offset-top vp))
-                         (if (pos? kb)
+                         (if (keyboard-open? view sz kb)
                            (.setAttribute el "data-keyboard" "")
                            (.removeAttribute el "data-keyboard"))
                          (when (not= vp @last-vp)
@@ -405,26 +424,26 @@
             lifted-ref (volatile! 0)
             frame-ref (volatile! 0)
             update! (fn []
-                      (let [kb @kb-ref]
-                        (if (pos? kb)
-                          (.setAttribute el "data-keyboard" "")
-                          (.removeAttribute el "data-keyboard"))
-                        (let [nxt (if (pos? kb) (covered) 0)]
-                          (when (not= nxt @lifted-ref)
-                            (vreset! lifted-ref nxt)
-                            (let [y-str (format-css-length {:percent (:percent (:y rest-t))
-                                                            :px (- (:px (:y rest-t)) nxt)})]
-                              (set! (.. el -style -translate)
-                                (if (pos? nxt)
-                                  (str/join " " (remove nil? [(:x rest-t) y-str (:z rest-t)]))
-                                  own-translate)))))))
+                      (let [kb @kb-ref
+                            nxt (if (pos? kb) (covered) 0)]
+                        (when (not= nxt @lifted-ref)
+                          (vreset! lifted-ref nxt)
+                          (let [y-str (format-css-length {:percent (:percent (:y rest-t))
+                                                          :px (- (:px (:y rest-t)) nxt)})]
+                            (set! (.. el -style -translate)
+                              (if (pos? nxt)
+                                (str/join " " (remove nil? [(:x rest-t) y-str (:z rest-t)]))
+                                own-translate))))))
             on-scroll (fn []
                         (when (or (pos? @kb-ref) (pos? @lifted-ref))
                           (.cancelAnimationFrame view @frame-ref)
                           (vreset! frame-ref (.requestAnimationFrame view update!))))
             stop-kb! (follow-keyboard view
-                       (fn [_ h ^js ev]
+                       (fn [sz h ^js ev]
                          (vreset! kb-ref h)
+                         (if (keyboard-open? view sz h)
+                           (.setAttribute el "data-keyboard" "")
+                           (.removeAttribute el "data-keyboard"))
                          (if (= "scroll" (when ev (.-type ev)))
                            (on-scroll)
                            (update!))))]

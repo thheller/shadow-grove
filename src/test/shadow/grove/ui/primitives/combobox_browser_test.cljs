@@ -478,3 +478,29 @@
              (.click clr)
              (is (= "" (ui/value (:ac @refs-atom))))
              (is (identical? inp (dom/active-element)))))]))))
+
+(defc ui-ac-open-on-focus-trigger-harness [refs-atom]
+  (ref ac (ui/use autocomplete/primitive {:open-on-focus? true}))
+  (bind _ (swap! refs-atom assoc :ac ac))
+  (render
+    (<< [:div
+         [:input {:data-test "ac2-inp" :ui/part [ac :input]}]
+         [:button {:data-test "ac2-trig" :ui/part [ac :trigger]} "v"]
+         (ui/when-present [ac :content]
+           (<< [:div {:data-test "ac2-content" :ui/part [ac :content]}
+                [:div {:ui/part [ac :list]}
+                 [:div {:ui/part [ac :item {:value :a :label "Alpha"}]} "Alpha"]]]))])))
+
+(deftest autocomplete-trigger-first-press-with-open-on-focus-test
+  (let [refs-atom (atom {})
+        {:keys [q unmount!]} (mount-test! (ui-ac-open-on-focus-trigger-harness refs-atom))]
+    (t/async done
+      (run-steps! done unmount!
+        [(fn []
+           (is (false? (ui/open? (:ac @refs-atom))))
+           (.click (q "[data-test='ac2-trig']"))
+           (wait-ms 40))
+         (fn []
+           (is (true? (ui/open? (:ac @refs-atom)))
+               "trigger press opens popup even when :open-on-focus? is true")
+           (is (identical? (q "[data-test='ac2-inp']") (dom/active-element))))]))))

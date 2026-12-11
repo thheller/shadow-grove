@@ -71,13 +71,14 @@
             :else (recur (dec i) pos)))))))
 
 (defn depth-range
-  "Computes legal `{:min :max}` depth for an insertion slot between `above` and `below` rows."
+  "Computes legal `{:min :max}` depth for an insertion slot between `above` and `below` rows.
+   When `max-depth` prevents any depth from fitting without reparenting `below`, `:min` exceeds `:max`."
   ([above below] (depth-range above below js/Infinity))
   ([above below max-depth]
    (let [max-d (min (if (some? max-depth) max-depth js/Infinity)
                     (if above (inc (:depth above)) 0))
          min-d (if below (:depth below) 0)]
-     {:min (min min-d max-d)
+     {:min min-d
       :max max-d})))
 
 (defn- block-max-depth [rows block-set max-depth]
@@ -125,7 +126,9 @@
              {:keys [min max]} (depth-range (when (pos? at) (nth rest-rows (dec at)))
                                             (when (< at (count rest-rows)) (nth rest-rows at))
                                             (block-max-depth rows-v block-set max-depth))]
-         (moved-rows rows-v k before-key (math/clamp depth min max)))))))
+         (if (> min max)
+           rows-v
+           (moved-rows rows-v k before-key (math/clamp depth min max))))))))
 
 ;; ============================================================================
 ;; 2. Tree Reorder Controller
@@ -271,18 +274,20 @@
                       (when (fn? max-depth-fn) (max-depth-fn)))
             {:keys [min max]} (depth-range (when (pos? to) (nth others (dec to)))
                                            (when (< to (count others)) (nth others to))
-                                           deepest)
-            fitted (math/clamp depth min max)
-            before-k (when (< to (count others)) (:key (nth others to)))
-            next-rows (moved-rows (:rows cur) (:key cur) before-k fitted)]
-        (if (= next-rows (:rows cur))
+                                           deepest)]
+        (if (> min max)
           false
-          (do
-            (.set-draft! dm (assoc cur :rows next-rows))
-            (.say! this :move (:key cur) next-rows)
-            (when-not (:pointer? cur)
-              (.focus-later! dm (:key cur)))
-            true)))
+          (let [fitted (math/clamp depth min max)
+                before-k (when (< to (count others)) (:key (nth others to)))
+                next-rows (moved-rows (:rows cur) (:key cur) before-k fitted)]
+            (if (= next-rows (:rows cur))
+              false
+              (do
+                (.set-draft! dm (assoc cur :rows next-rows))
+                (.say! this :move (:key cur) next-rows)
+                (when-not (:pointer? cur)
+                  (.focus-later! dm (:key cur)))
+                true)))))
       false))
 
   (pointerdown! [this ^js event k]
@@ -378,7 +383,10 @@
           (if-not cur
             (if (or mod? (and (not= ev-key " ") (not= ev-key "Enter")) (not (.grab! this k false)))
               false
-              (do (.preventDefault event) true))
+              (do
+                (.preventDefault event)
+                (.cancel-when-focus-leaves! dm k)
+                true))
             (cond
               (= ev-key "Tab")
               (do (.cancel! dm false) true)
@@ -400,7 +408,11 @@
 
                   (or (= ev-key "ArrowUp") (= ev-key "ArrowDown"))
                   (do (.preventDefault event)
-                      (.place! this (+ slot (if (= ev-key "ArrowUp") -1 1)) aim))
+                      (let [step (if (= ev-key "ArrowUp") -1 1)]
+                        (loop [to (+ slot step)]
+                          (when (and (>= to 0) (<= to (count others)))
+                            (when-not (.place! this to aim)
+                              (recur (+ to step)))))))
 
                   (or (= ev-key "Home") (= ev-key "End"))
                   (do (.preventDefault event)
@@ -410,6 +422,8 @@
                   (do (.preventDefault event)
                       (when (.place! this slot (+ depth (if inward? 1 -1)))
                         (set! aim (:depth (.slots-info this (.draft dm)))))))
+                ;; Keep swallowed keys (like mod+z undo) from reaching page shortcuts while picked up
+                (.stopPropagation event)
                 true)))))))
 
   (drop! [_ event] (.drop! dm :move-key event))
@@ -419,12 +433,16 @@
     (let [rows (vec (.value dm))
           next-rows (placed-rows rows k before-key depth
                       (when (fn? max-depth-fn) (max-depth-fn)))]
-      (if (or (= next-rows rows)
-              (not (.commit-rows! this next-rows k {:reason :imperative})))
+      (if (= next-rows rows)
         false
-        (do
-          (.say! this :drop k next-rows)
-          true)))))
+        (dnd/keeping-focus
+          #(get els k)
+          (fn []
+            (if-not (.commit-rows! this next-rows k {:reason :imperative})
+              false
+              (do
+                (.say! this :drop k next-rows)
+                true))))))))
 
 (defn create-tree-reorder
   "Creates a `TreeReorderBehavior` for reordering and nesting flat `{:key :depth}` tree rows.

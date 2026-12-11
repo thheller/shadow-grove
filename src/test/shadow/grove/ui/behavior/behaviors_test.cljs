@@ -371,4 +371,22 @@
         (is (= "dark" (:value (prefs/pref-get pref)))))
       (is (re-find #"data-theme" (prefs/preferences-script [pref]))))
     (is (= "dark" (prefs/color-scheme-of "\"dark\"")))
-    (is (= {:pointer :coarse :hover :none} (prefs/pointer-kind-of "?1")))))
+    (is (= {:pointer :coarse :hover :none} (prefs/pointer-kind-of "?1"))))
+
+  (testing "punctuation shortcuts held with Option/Shift match by physical key code"
+    (let [opt-comma #js {:key "≤" :code "Comma" :altKey true :metaKey false :ctrlKey false :shiftKey false}
+          shift-comma #js {:key "<" :code "Comma" :altKey false :metaKey false :ctrlKey false :shiftKey true}]
+      (is (true? (shortcuts/matches-shortcut? opt-comma "alt+," true)))
+      (is (true? (shortcuts/matches-shortcut? shift-comma "shift+," false)))))
+
+  (testing "tree-reorder depth-range refuses illegal slots under max-depth without reparenting neighbors"
+    (let [rng (tree-reorder/depth-range {:key :a :depth 0} {:key :b :depth 2} 1)]
+      (is (> (:min rng) (:max rng))))
+    (let [rows [{:key :p :depth 0}
+                {:key :c1 :depth 1}
+                {:key :c2 :depth 2}
+                {:key :m :depth 0}
+                {:key :mc :depth 1}]]
+      ;; Block [:m :mc] has height 1 so under max-depth 2 its max root depth is 1,
+      ;; which cannot sit before :c2 (depth 2) without reparenting :c2.
+      (is (= rows (tree-reorder/placed-rows rows :m :c2 1 2))))))

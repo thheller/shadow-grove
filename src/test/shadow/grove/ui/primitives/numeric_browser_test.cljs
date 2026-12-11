@@ -381,3 +381,28 @@
                  ":value-text-fn is :live-only (0 store render bumps)")
              (is (= renders-before (:renders @stats-ref))
                  "updating :value-text caused 0 component re-renders")))]))))
+
+(deftest slider-escape-cancels-drag-and-reverts-value-test
+  (let [log-ref (atom [])
+        refs-atom (atom {})
+        veto-ref (atom false)
+        {:keys [q unmount!]} (mount-test! (ui-noop-commit-harness veto-ref log-ref refs-atom))]
+    (t/async done
+      (run-steps! done unmount!
+        [(fn []
+           (let [^js track (q "[data-test='track']")
+                 ^js thumb (q "[data-test='thumb']")
+                 ^js rect (.getBoundingClientRect track)]
+             (is (= 50 (ui/value (:sl @refs-atom))))
+             ;; Start drag and move to ~80
+             (dispatch-pointer! thumb "pointerdown" {:client-x (+ (.-left rect) 100) :button 0 :buttons 1 :pointer-id 41})
+             (dispatch-pointer! js/window "pointermove" {:client-x (+ (.-left rect) 160) :buttons 1 :pointer-id 41})
+             (is (= 80 (ui/value (:sl @refs-atom))))
+             ;; Escape mid-drag reverts to 50 and emits 0 commits
+             (dispatch-key! js/document "Escape")
+             (is (= 50 (ui/value (:sl @refs-atom))) "Escape reverted slider to pre-drag value")
+             (is (empty? @log-ref) "Escape drag cancel does not emit ::slider/value-commit")
+             ;; Releasing pointer after Escape does nothing
+             (dispatch-pointer! js/window "pointerup" {:client-x (+ (.-left rect) 160) :buttons 0 :pointer-id 41})
+             (is (= 50 (ui/value (:sl @refs-atom))))
+             (is (empty? @log-ref))))]))))

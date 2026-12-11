@@ -24,6 +24,7 @@
   (:require
     [shadow.cljs.modern :as modern]
     [shadow.grove.protocols :as gp]
+    [shadow.grove.ui.math :as math]
     [shadow.grove.ui.protocols :as p]))
 
 (modern/defclass Virtualizer
@@ -50,6 +51,11 @@
   (field ^number ended-at -1)
   (field measured)
   (field resizes nil)
+  (field resized-els)
+  (field ^number resize-frame 0)
+  (field ^boolean scrolled? false)
+  (field ^boolean landed? false)
+  (field aimed nil)
   (field elements)
 
   (constructor [_ opts]
@@ -76,6 +82,11 @@
     (set! ended-at -1)
     (set! measured (js/Map.))
     (set! resizes nil)
+    (set! resized-els (js/Set.))
+    (set! resize-frame 0)
+    (set! scrolled? false)
+    (set! landed? false)
+    (set! aimed nil)
     (set! elements (js/Map.)))
 
   cljs.core/IDeref
@@ -158,8 +169,23 @@
                    (if (and (< t (dec cnt)) (< (+ (aget starts t) (.size-of this t)) end))
                      (recur (inc t))
                      t))
+              _ (cond
+                  (and scrolled? (some? aimed))
+                  (do
+                    (set! landed? false)
+                    (when (< (js/Math.abs (- offset aimed)) 1.0)
+                      (set! aimed nil)))
+
+                  scrolled?
+                  (set! landed?
+                    (loop [i from]
+                      (cond
+                        (> i to) true
+                        (contains? sizes (key-fn i)) false
+                        :else (recur (inc i))))))
               win-from (max 0 (- from overscan))
               win-to (min (dec cnt) (+ to overscan))]
+          (set! scrolled? false)
           (loop [i win-from]
             (when (<= i win-to)
               (vswap! idx-set conj i)
@@ -195,19 +221,24 @@
 
   (read-scroller! [_]
     (when scroller
-      (set! offset (double (if horizontal? (.-scrollLeft ^js scroller) (.-scrollTop ^js scroller))))
-      (set! viewport (double (if horizontal? (.-clientWidth ^js scroller) (.-clientHeight ^js scroller))))))
+      (let [next-off (double (if horizontal? (.-scrollLeft ^js scroller) (.-scrollTop ^js scroller)))]
+        (when (not= next-off offset)
+          (set! scrolled? true))
+        (set! offset next-off)
+        (set! viewport (double (if horizontal? (.-clientWidth ^js scroller) (.-clientHeight ^js scroller)))))))
 
   (record-el! [this ^js el]
     (let [idx (.get measured el)]
-      (when (some? idx)
+      (when (and (some? idx) (.-isConnected el))
         (let [^js r (.getBoundingClientRect el)
               sz (double (if horizontal? (.-width r) (.-height r)))
               k (key-fn idx)]
           (when (and (pos? sz) (not= (get sizes k) sz))
             (.layout! this)
-            (let [above? (and (some? scroller)
-                              (< (+ (or (aget starts idx) 0.0) scroll-margin) offset))
+            (let [;; Skip scroll correction for first-time measurements right after a scrollbar jump
+                  above? (and (some? scroller)
+                              (< (+ (or (aget starts idx) 0.0) scroll-margin) offset)
+                              (not (and landed? (not (contains? sizes k)))))
                   delta (- sz (.size-of this idx))]
               (set! sizes (assoc sizes k sz))
               (when (< idx (.-length starts))
@@ -220,7 +251,8 @@
                 (if horizontal?
                   (set! (.-scrollLeft ^js scroller) (+ (.-scrollLeft ^js scroller) delta))
                   (set! (.-scrollTop ^js scroller) (+ (.-scrollTop ^js scroller) delta)))
-                (.read-scroller! this))
+                (.read-scroller! this)
+                (set! scrolled? false))
               (.update! this)))))))
 
   (items [this]
@@ -242,18 +274,23 @@
     (let [on-scroll (fn [_]
                       (.read-scroller! this)
                       (.update! this))
+          end-aim (fn [_] (set! aimed nil))
           ^js view (.-defaultView (.-ownerDocument el))
           ^js ro (when (and view (.-ResizeObserver view))
                    (let [r (js/ResizeObserver. (fn [_] (on-scroll nil)))]
                      (.observe r el)
                      r))]
       (.addEventListener el "scroll" on-scroll #js {:passive true})
+      (doseq [ev-t ["pointerdown" "keydown" "wheel" "scrollend"]]
+        (.addEventListener el ev-t end-aim #js {:capture true :passive true}))
       (on-scroll nil)
       (let [done? (volatile! false)
             cleanup-fn (fn cleanup-fn []
                          (when-not @done?
                            (vreset! done? true)
                            (.removeEventListener el "scroll" on-scroll)
+                           (doseq [ev-t ["pointerdown" "keydown" "wheel" "scrollend"]]
+                             (.removeEventListener el ev-t end-aim #js {:capture true}))
                            (when ro (.disconnect ro))
                            (when (identical? scroller el)
                              (set! scroller nil))
@@ -277,12 +314,23 @@
               (set! resizes
                 (js/ResizeObserver.
                   (fn [^js entries]
+                    ;; Defer row resize writes to the next animation frame so WebKit never reports a ResizeObserver loop
                     (doseq [^js entry (js/Array.from entries)]
-                      (.record-el! this (.-target entry)))))))
+                      (.add resized-els (.-target entry)))
+                    (when (zero? resize-frame)
+                      (set! resize-frame
+                        (.requestAnimationFrame view
+                          (fn []
+                            (set! resize-frame 0)
+                            (let [rows (js/Array.from resized-els)]
+                              (.clear resized-els)
+                              (doseq [^js row rows]
+                                (.record-el! this row)))))))))))
             (when resizes
               (.observe resizes el))))
         (.record-el! this el)
         (fn []
+          (.delete resized-els el)
           (let [shown (.get measured el)]
             (.delete measured el)
             (when (and (some? shown) (identical? (.get elements shown) el))
@@ -296,6 +344,10 @@
   (destroy! [_]
     (when active-disconnect
       (active-disconnect))
+    (when (and (pos? resize-frame) (exists? js/cancelAnimationFrame))
+      (js/cancelAnimationFrame resize-frame)
+      (set! resize-frame 0))
+    (.clear resized-els)
     (when resizes
       (.disconnect ^js resizes)
       (set! resizes nil))
@@ -319,14 +371,25 @@
                  (cond
                    (< st (+ offset scroll-margin)) (- st scroll-margin)
                    (> (+ st sz) (+ offset viewport)) (- (+ st sz) viewport)
-                   :else offset))]
-        (when (not= to offset)
-          (let [opts #js {}]
-            (aset opts (if horizontal? "left" "top") (max 0.0 to))
+                   :else offset))
+            max-end (max 0.0 (- (if horizontal? (.-scrollWidth ^js scroller) (.-scrollHeight ^js scroller))
+                                (if horizontal? (.-clientWidth ^js scroller) (.-clientHeight ^js scroller))))
+            target (math/clamp to 0.0 max-end)]
+        (when (not= target offset)
+          (let [opts #js {}
+                ^js view (.-defaultView (.-ownerDocument ^js scroller))
+                smooth? (or (= behavior :smooth)
+                            (and (not= behavior :instant)
+                                 view
+                                 (= "smooth" (.-scrollBehavior (.getComputedStyle view scroller)))))]
+            (aset opts (if horizontal? "left" "top") target)
             (when behavior (aset opts "behavior" (name behavior)))
-            (.scrollTo ^js scroller opts))
-          (.read-scroller! this)
-          (.update! this)))))
+            (.scrollTo ^js scroller opts)
+            (.read-scroller! this)
+            (set! scrolled? false)
+            (set! landed? false)
+            (set! aimed (when (and smooth? (>= (js/Math.abs (- offset target)) 1.0)) target))
+            (.update! this))))))
 
   (refresh! [this]
     (set! dirty? true)

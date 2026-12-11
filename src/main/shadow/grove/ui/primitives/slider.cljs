@@ -42,6 +42,7 @@
                [:div {:aria-label \"Volume\" :ui/part [vol :thumb]}]]])))"
   (:require
     [shadow.cljs.modern :as modern]
+    [shadow.grove.ui.behavior.pointer :as pointer]
     [shadow.grove.ui.dom :as dom]
     [shadow.grove.ui.math :as math]
     [shadow.grove.ui.protocols :as p]
@@ -157,6 +158,20 @@
         (try (.releasePointerCapture cap-el pid) (catch :default _)))
       (store/store-set! store {:dragging? false})))
 
+  (abort-drag! [this ^js e]
+    (when-let [{:keys [pid ^js cap-el cleanups start-val]} drag-state]
+      (set! drag-state nil)
+      (doseq [c cleanups]
+        (when c (c)))
+      (when (and cap-el (fn? (.-hasPointerCapture cap-el)) (.hasPointerCapture cap-el pid))
+        (try (.releasePointerCapture cap-el pid) (catch :default _)))
+      (when-let [^js doc (or (when cap-el (.-ownerDocument cap-el))
+                             (when (exists? js/document) js/document))]
+        (pointer/swallow-next-click! doc true pid))
+      (store/store-set! store {:dragging? false})
+      ;; Restore pre-drag value without committing
+      (p/-set-value! this start-val {:reason :drag-cancel :event e})))
+
   (end-drag! [this ^js e]
     (when-let [{:keys [pid ^js cap-el cleanups start-val changed? last-val]} drag-state]
       (set! drag-state nil)
@@ -224,10 +239,17 @@
               u-lost (dom/on el "lostpointercapture"
                        (fn [^js le]
                          (.end-drag! this le))
-                       nil)]
+                       nil)
+              u-esc (dom/on js/document "keydown"
+                      (fn [^js ke]
+                        (when (and (= "Escape" (.-key ke)) drag-state)
+                          (.preventDefault ke)
+                          (.stopPropagation ke)
+                          (.abort-drag! this ke)))
+                      true)]
           (set! drag-state {:pid pid
                             :cap-el el
-                            :cleanups [u-move u-up u-cancel u-blur u-lost]
+                            :cleanups [u-move u-up u-cancel u-blur u-lost u-esc]
                             :start-val start-val
                             :changed? init-changed?
                             :last-val init-last})

@@ -202,13 +202,14 @@
         false
         (let [all-ks (.all-keys this)
               cur (vec (or (:value st) []))
+              kept (filterv #(.child-disabled? this %) cur)
               next-v (if checked?
-                       (let [seen (set cur)]
-                         (into cur
+                       (let [seen (set kept)]
+                         (into kept
                            (filter #(and (not (.child-disabled? this %))
                                          (not (contains? seen %))))
                            all-ks))
-                       (filterv #(.child-disabled? this %) cur))]
+                       kept)]
           (p/-set-value! this next-v details)))))
 
   p/IValue
@@ -513,12 +514,14 @@
                    :disabled? (:disabled? state)
                    :read-only? (:read-only? state)
                    :required? (:required? state)}))
-       :attrs (fn [state {:keys [id]}]
-                (let [{:keys [checked? disabled? read-only? required?]} state]
+       :attrs (fn [state {:keys [id el]}]
+                (let [{:keys [checked? disabled? read-only? required?]} state
+                      other? (= :other (dom/button-element el))]
                   (merge
                     {:id id
                      :type "button"
-                     :tabindex (if disabled? nil "0")
+                     ;; Native buttons are tab stops already; preserve any author-supplied tabindex on them.
+                     :tabindex (when (and other? (not disabled?)) "0")
                      :aria-checked (cond
                                      (= :indeterminate checked?) "mixed"
                                      checked? "true"

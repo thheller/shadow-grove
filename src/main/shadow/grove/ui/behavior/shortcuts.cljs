@@ -189,20 +189,43 @@
       (re-matches #"^[a-z0-9]$" typed) false
       :else (= (.-code event) (if (re-matches #"\d" k) (str "Digit" k) (str "Key" k))))))
 
+(def ^:private punctuation-codes
+  {","  ["Comma" "<"]
+   "."  ["Period" ">"]
+   "/"  ["Slash" "?"]
+   ";"  ["Semicolon" ":"]
+   "'"  ["Quote" "\""]
+   "["  ["BracketLeft" "{"]
+   "]"  ["BracketRight" "}"]
+   "-"  ["Minus" "_"]
+   "="  ["Equal" "+"]
+   "`"  ["Backquote" "~"]
+   "\\" ["Backslash" "|"]})
+
+(defn- matches-punctuation? [^js event k]
+  (when-let [[code shifted] (get punctuation-codes k)]
+    (and (= (.-code event) code)
+         (let [ev-key (.-key event)]
+           (or (= ev-key shifted)
+               (not (re-matches #"^[!-~]$" ev-key)))))))
+
 (defn- matches-one? [^js event shortcut apple?]
   (let [ks (str/split (aria-keys-one shortcut apple?) #"\+")
         key-part (peek ks)
         kset (set ks)
         shift? (contains? kset "Shift")
+        alt? (contains? kset "Alt")
         symbol? (and (not shift?)
                      (= 1 (count key-part))
                      (not (re-matches #"\d" key-part))
-                     (= (str/lower-case key-part) (str/upper-case key-part)))]
-    (and (matches-single-key? event key-part)
+                     (= (str/lower-case key-part) (str/upper-case key-part)))
+        typed? (matches-single-key? event key-part)]
+    (and (or typed?
+             (and (or shift? alt?) (matches-punctuation? event key-part)))
          (= (boolean (.-metaKey event)) (contains? kset "Meta"))
          (= (boolean (.-ctrlKey event)) (contains? kset "Control"))
-         (= (boolean (.-altKey event)) (contains? kset "Alt"))
-         (or symbol? (= (boolean (.-shiftKey event)) shift?)))))
+         (= (boolean (.-altKey event)) alt?)
+         (or (and typed? symbol?) (= (boolean (.-shiftKey event)) shift?)))))
 
 (defn matched-shortcut
   "Returns the first alternative shortcut string in `shortcut` matching `event`, or nil."
@@ -275,12 +298,7 @@
       (:order (peek blocking)))))
 
 (defn- escapes-layer-above? [rt-ref order]
-  (let [active (layers/active-layers rt-ref)
-        top (when (seq active) (peek active))]
-    (boolean
-      (and top
-           (:on-escape top)
-           (> (or (:order top) 0) order)))))
+  (layers/escapes-layer-above? order rt-ref))
 
 (modern/defclass ShortcutsRegistry
   (field rt-ref)

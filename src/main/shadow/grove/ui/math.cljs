@@ -366,16 +366,20 @@
      :height (max 0.0 h)}))
 
 (defn compute-transform-origin
-  [side align rtl? {ax :x ay :y aw :width ah :height} {pw :width ph :height} {:keys [x y]}]
+  [side align rtl? {ax :x ay :y aw :width ah :height} {pw :width ph :height} {:keys [x y inside?]}]
   (if (vertical-side? side)
     (let [ox (case align
                :center (- (+ ax (/ aw 2.0)) x)
                :start (if rtl? (- (+ ax aw) x) (- ax x))
                :end (if rtl? (- ax x) (- (+ ax aw) x))
                (- ax x))
-          oy (if (= side :bottom) 0.0 ph)]
+          oy (if inside?
+               (if (= side :bottom) 0.0 ph)
+               (if (= side :bottom) (- (+ ay ah) y) (- ay y)))]
       [(clamp ox 0.0 pw) oy])
-    (let [ox (if (= side :right) 0.0 pw)
+    (let [ox (if inside?
+               (if (= side :right) 0.0 pw)
+               (if (= side :right) (- (+ ax aw) x) (- ax x)))
           oy (case align
                :center (- (+ ay (/ ah 2.0)) y)
                :start (- ay y)
@@ -433,7 +437,10 @@
                         (clamp (:x pt0) (+ (:x vp) pad) max-x)
                         (:x pt0))]
                {:x cx :y cy}))
-        [ox oy] (compute-transform-origin final-side align rtl? a sz pt)
+        inside? (if (vertical-side? final-side)
+                  (pos? (side-overflow final-side pt0 sz vp pad))
+                  (pos? (side-overflow final-side pt0 sz vp pad)))
+        [ox oy] (compute-transform-origin final-side align rtl? a sz (assoc pt :inside? inside?))
         arrow-pad (double arrow-padding)
         arrow-off (if (vertical-side? final-side)
                     (let [center (- (+ (:x a) (/ (:width a) 2.0)) (:x pt))]

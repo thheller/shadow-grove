@@ -54,9 +54,13 @@
 (def control-selector
   (str "[data-slot='slider'],[data-slot='checkbox-group'],"
        "input:not([type='hidden']):not([aria-hidden='true']),"
-       "select,textarea,"
+       "select:not([aria-hidden='true']),textarea:not([aria-hidden='true']),"
        "[role='checkbox'],[role='switch'],[role='radiogroup'],[role='radio'],"
-       "[role='combobox'],[role='slider'],[role='spinbutton'],[role='textbox'],[role='listbox']"))
+       "[role='combobox'],[role='slider'],[role='spinbutton'],[role='textbox'],[role='listbox'],"
+       "[data-slot='combobox-trigger']"))
+
+(def toggle-control-selector
+  "[data-slot='toggle-group'],[data-slot='toggle']")
 
 (defn field-disabled? [state]
   (boolean (or (:disabled? state) (:form-disabled? state))))
@@ -103,9 +107,11 @@
         described (into [] (comp (remove str/blank?) (distinct))
                     (concat (when extra-db [extra-db]) descriptions errors))
         ctrl-id (or (:id props) fallback-id)
-        named (if (and (:named-by-content? state) (seq labels))
-                (conj (vec labels) ctrl-id)
-                labels)]
+        own-label (:label props)
+        named (cond
+                (and (string? own-label) (not (str/blank? own-label))) []
+                (and (:named-by-content? state) (seq labels)) (conj (vec labels) ctrl-id)
+                :else labels)]
     (merge
       {:id ctrl-id
        :aria-labelledby (when (seq named) (str/join " " named))
@@ -116,19 +122,25 @@
       (field-data-attrs state))))
 
 (defn own-field-control? [^js root ^js el]
-  (let [^js closest (.closest el "[data-slot='field']")]
-    (or (nil? closest) (identical? closest root))))
+  (let [^js closest (.closest el "[data-slot='field']")
+        ;; Don't reach into a combobox popup's search input from a surrounding field
+        ^js in-combo-popup (.closest el "[data-slot='combobox-content']")]
+    (and (or (nil? closest) (identical? closest root))
+         (or (nil? in-combo-popup) (dom/composed-contains? in-combo-popup root)))))
 
 (defn find-control [^js root]
   (when root
-    (let [^js nodes (.querySelectorAll root control-selector)
-          n (.-length nodes)]
-      (loop [i 0]
-        (when (< i n)
-          (let [^js el (aget nodes i)]
-            (if (own-field-control? root el)
-              el
-              (recur (inc i)))))))))
+    (let [scan (fn [sel]
+                 (let [^js nodes (.querySelectorAll root sel)
+                       n (.-length nodes)]
+                   (loop [i 0]
+                     (when (< i n)
+                       (let [^js el (aget nodes i)]
+                         (if (own-field-control? root el)
+                           el
+                           (recur (inc i))))))))]
+      (or (scan control-selector)
+          (scan toggle-control-selector)))))
 
 (defn activate-control! [^js control]
   (when control
@@ -140,7 +152,9 @@
                          (and (= "input" tag)
                               (or (= "checkbox" (.-type control))
                                   (= "radio" (.-type control)))))
-          plain-button? (and (= "button" tag) (nil? role))]
+          plain-button? (and (or (and (= "button" tag) (nil? role))
+                                 (= role "button"))
+                             (not (.hasAttribute control "aria-expanded")))]
       (cond
         (or checkable? plain-button? (= role "radiogroup"))
         (do
@@ -294,7 +308,9 @@
                            (when (and c (.-isConnected c) (nil? (element-fn :control)))
                              (let [st (store/store-get store)
                                    cid (or (.getAttribute c "id") (str inst-id "-control"))
-                                   attrs (dissoc (control-attrs st inst-id {} cid) :id :disabled)]
+                                   own-lbl (when (dom/authored-attr? c :aria-label)
+                                             (.getAttribute c "aria-label"))
+                                   attrs (dissoc (control-attrs st inst-id {:label own-lbl} cid) :id :disabled)]
                                (when (nil? (.getAttribute c "id"))
                                  (vreset! given-id? true)
                                  (.setAttribute c "id" cid))

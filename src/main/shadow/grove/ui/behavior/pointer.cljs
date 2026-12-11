@@ -55,16 +55,35 @@
           (.catch res (fn [_]))))
       (catch :default _))))
 
+(defn lost-pointer-event
+  "Creates a synthetic `pointercancel` event at the last known position when window focus is lost."
+  [^js view ^js last-ev]
+  (let [Ctor (or (when view (.-PointerEvent view))
+                 (when (exists? js/PointerEvent) js/PointerEvent))]
+    (if Ctor
+      (Ctor. "pointercancel"
+        #js {:pointerId (.-pointerId last-ev)
+             :pointerType (.-pointerType last-ev)
+             :isPrimary (.-isPrimary last-ev)
+             :clientX (.-clientX last-ev)
+             :clientY (.-clientY last-ev)})
+      last-ev)))
+
 (defn swallow-next-click!
   "Suppresses the synthetic `click` / `auxclick` fired after a drag or hold completes."
-  ([^js doc] (swallow-next-click! doc false nil))
-  ([^js doc until-release? pointer-id]
+  ([^js doc] (swallow-next-click! doc false nil nil))
+  ([^js doc until-release? pointer-id] (swallow-next-click! doc until-release? pointer-id nil))
+  ([^js doc until-release? pointer-id spared]
    (when doc
      (let [^js view (or (.-defaultView doc) js/window)
            ours? (fn [^js e]
                    (or (nil? pointer-id)
                        (nil? (.-pointerId e))
                        (= (.-pointerId e) pointer-id)))
+           spared-target? (fn [^js t]
+                            (boolean
+                              (and t (seq spared)
+                                   (some (fn [^js el] (and el (.contains el t))) spared))))
            swallow-ref (volatile! nil)
            forget-ref (volatile! nil)
            press-ref (volatile! nil)
@@ -80,8 +99,9 @@
                        (.removeEventListener doc "pointercancel" r true)))
            swallow! (fn [^js e]
                       (when (ours? e)
-                        (.preventDefault e)
-                        (.stopPropagation e)
+                        (when-not (spared-target? (.-target e))
+                          (.preventDefault e)
+                          (.stopPropagation e))
                         (when-let [s @swallow-ref]
                           (.removeEventListener doc "click" s true)
                           (.removeEventListener doc "auxclick" s true))))
@@ -226,6 +246,10 @@
                        (when (and (not @stopped?) (= (.-pointerId e) pid))
                          (when-let [ef @end-ref]
                            (ef e true))))
+        on-blur-ev (fn [_]
+                     (when-not @stopped?
+                       (when-let [ef @end-ref]
+                         (ef (lost-pointer-event view (:event @pending)) true))))
         stop! (fn []
                 (when-not @stopped?
                   (vreset! stopped? true)
@@ -235,6 +259,7 @@
                   (.removeEventListener doc "pointermove" on-move-ev)
                   (.removeEventListener doc "pointerup" on-up-ev)
                   (.removeEventListener doc "pointercancel" on-cancel-ev)
+                  (.removeEventListener view "blur" on-blur-ev)
                   (when @esc-attached?
                     (vreset! esc-attached? false)
                     (.removeEventListener doc "keydown" on-escape true))
@@ -255,6 +280,7 @@
     (.addEventListener doc "pointermove" on-move-ev)
     (.addEventListener doc "pointerup" on-up-ev)
     (.addEventListener doc "pointercancel" on-cancel-ev)
+    (.addEventListener view "blur" on-blur-ev)
     (when @started?
       (attach-escape!))
     stop!))

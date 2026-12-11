@@ -487,7 +487,7 @@
                                         (not (:disabled? props))
                                         (some? (:highlighted st))
                                         (not= (:highlighted st) key))
-                               (p/-highlight! api key))))
+                               (listbox/without-scroll #(p/-highlight! api key)))))
             :mousedown (fn [^js e {:keys [store]}]
                          (let [st (store/store-get store)]
                            (when (or (:virtual-focus? st)

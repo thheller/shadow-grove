@@ -544,10 +544,16 @@
                     (store/open-attrs open?)
                     (store/disabled-attrs disabled?))))
        :on {:mousedown (fn [^js e _] (.preventDefault e))}
-       :press (fn [{:keys [api instance]} event]
-                (when-let [inp ((get-in instance [:ctx :element]) :input)]
-                  (dom/move-focus! inp {:prevent-scroll? true}))
-                (p/-toggle! api {:reason :trigger-press :event event}))}
+       :press (fn [{:keys [api store instance]} event]
+                (let [inp ((get-in instance [:ctx :element]) :input)]
+                  (if (:open? (store/store-get store))
+                    (do
+                      (when inp (dom/move-focus! inp {:prevent-scroll? true}))
+                      (p/-close! api {:reason :trigger-press :event event :focus? false}))
+                    (do
+                      ;; Open before focusing so :open-on-focus? doesn't open on focus then immediately toggle closed
+                      (p/-open! api {:reason :trigger-press :event event :opener :pointer})
+                      (when inp (dom/move-focus! inp {:prevent-scroll? true}))))))}
 
       :clear
       {:present (fn [state {:keys [props]}]
@@ -633,7 +639,7 @@
                             (when-not (or (= "touch" (.-pointerType e))
                                           (:disabled? (store/store-get store))
                                           (:disabled? props))
-                              (p/-highlight! api key)))}
+                              (listbox/without-scroll #(p/-highlight! api key))))}
        :press (fn [{:keys [api key props store]} event]
                 (when-not (or (:disabled? (store/store-get store)) (:disabled? props))
                   (.press-item! ^AutocompleteController api key event)))

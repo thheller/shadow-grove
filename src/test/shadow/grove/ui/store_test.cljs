@@ -314,4 +314,18 @@
       (reset! hits [])
       (store/store-set! st {:stop [:button :save]})
       (is (= #{[:button :reset] [:button :save]} (set @hits)))
-      (doseq [u [u1 u2 u3]] (u)))))
+      (doseq [u [u1 u2 u3]] (u))))
+
+  (testing "author-owned-attrs includes aria-valuetext/aria-roledescription and aria-label supersedes aria-labelledby"
+    (is (contains? store/author-owned-attrs :aria-valuetext))
+    (is (contains? store/author-owned-attrs :aria-roledescription))
+    (let [attrs {:aria-labelledby "dialog-1-title" :aria-valuetext "50%" :aria-roledescription "slide" :role "dialog"}]
+      (is (= {:role "dialog"}
+             (store/yield-to-author attrs
+               #{:aria-label :aria-valuetext :aria-roledescription}
+               {:aria-label "Custom name"})))
+      (is (= {:aria-labelledby "dialog-1-title" :aria-valuetext "50%" :aria-roledescription "slide" :role "dialog"}
+             (store/yield-to-author attrs
+               #{:aria-label}
+               {:aria-label "   "}))
+          "blank author aria-label leaves generated aria-labelledby intact"))))

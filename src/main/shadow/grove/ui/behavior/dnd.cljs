@@ -243,6 +243,40 @@
 ;; 3. Shared Draft Move Coordinator
 ;; ============================================================================
 
+(defn focus-index-in-el [^js item]
+  (when item
+    (let [^js active (dom/active-element)]
+      (when (and active (dom/composed-contains? item active))
+        (let [^js nodes (.querySelectorAll item dom/tabbable-selector)
+              n (.-length nodes)]
+          (loop [i 0]
+            (cond
+              (= i n) -1
+              (identical? (aget nodes i) active) i
+              :else (recur (inc i)))))))))
+
+(defn refocus-item! [item-fn at]
+  (focus/keep-focus!
+    (fn []
+      (when-let [^js item (item-fn)]
+        (if (>= at 0)
+          (let [^js nodes (.querySelectorAll item dom/tabbable-selector)
+                ^js target (aget nodes at)]
+            (if (and target (not (and (fn? (.-matches target)) (.matches target ":disabled"))))
+              target
+              item))
+          item)))))
+
+(defn keeping-focus
+  "Runs `(change-fn)` while preserving focus on the item (or its focused descendant control,
+   such as a Move Up button) if `(change-fn)` returns truthy."
+  [item-fn change-fn]
+  (let [at (focus-index-in-el (item-fn))
+        done? (change-fn)]
+    (when (and done? (some? at))
+      (refocus-item! item-fn at))
+    done?))
+
 (modern/defclass DraftMove
   (field store)
   (field draft-key)
@@ -256,6 +290,7 @@
   (field ^boolean held? false)
   (field ^boolean moved? false)
   (field grabbed-at nil)
+  (field stop-focus-watch nil)
   (field unsub-derive nil)
 
   (constructor [this opts]
@@ -271,6 +306,7 @@
     (set! held? false)
     (set! moved? false)
     (set! grabbed-at nil)
+    (set! stop-focus-watch nil)
     (let [unsub (store/derive-state! (:store opts)
                   (fn [st]
                     (let [cur (get st draft-key)]
@@ -280,46 +316,59 @@
                             {draft-key next-d}))))))]
       (set! unsub-derive unsub)
       (when-let [on-destroy (:on-destroy opts)]
-        (on-destroy unsub))))
+        (on-destroy
+          (fn []
+            (.stop-watching-focus! this)
+            (unsub))))))
 
   Object
   (draft [_] (get (store/store-get store) draft-key))
   (value [_] (get (store/store-get store) value-key))
 
-  (focus-index-in [_ k]
+  (stop-watching-focus! [_]
+    (when stop-focus-watch
+      (let [off stop-focus-watch]
+        (set! stop-focus-watch nil)
+        (off))))
+
+  (cancel-when-focus-leaves! [this k]
     (when-let [^js item (element-fn k)]
-      (let [^js doc (.-ownerDocument item)
-            ^js active (when doc (.-activeElement doc))]
-        (when (and active (.contains item active))
-          (let [^js nodes (.querySelectorAll item dom/tabbable-selector)
-                n (.-length nodes)]
-            (loop [i 0]
-              (cond
-                (= i n) -1
-                (identical? (aget nodes i) active) i
-                :else (recur (inc i)))))))))
+      (when-let [^js doc (.-ownerDocument item)]
+        (.stop-watching-focus! this)
+        (set! stop-focus-watch
+          (dom/on doc "focusin"
+            (fn [^js ev]
+              (let [^js cur-item (element-fn k)
+                    path (when (fn? (.-composedPath ev)) (.composedPath ev))
+                    inside? (and cur-item
+                                 (if path
+                                   (some #(identical? % cur-item) (array-seq path))
+                                   (dom/composed-contains? cur-item (.-target ev))))]
+                (when-not inside?
+                  (.stop-watching-focus! this)
+                  (.cancel! this false))))
+            true)))))
+
+  (focus-index-in [_ k]
+    (focus-index-in-el (element-fn k)))
 
   (set-draft! [this next-d]
     (let [cur (.draft this)]
       (when (and next-d (nil? cur))
         (set! grabbed-at (.focus-index-in this (:key next-d))))
+      (when (or (nil? next-d) (nil? cur))
+        (.stop-watching-focus! this))
       (set! moved? (boolean (and next-d cur)))
       (set! held? (boolean next-d))
       (store/store-set! store {draft-key next-d})))
 
   (focus-later! [this k]
-    (let [at (or (.focus-index-in this k) grabbed-at -1)]
-      (focus/keep-focus!
-        (fn []
-          (when-let [^js item (element-fn k)]
-            (if (>= at 0)
-              (let [^js nodes (.querySelectorAll item dom/tabbable-selector)]
-                (or (aget nodes at) item))
-              item))))))
+    (refocus-item! #(element-fn k) (or (.focus-index-in this k) grabbed-at -1)))
 
   (drop! [this reason event]
     (when-let [cur (.draft this)]
       (set! held? false)
+      (.stop-watching-focus! this)
       (let [before (.value this)
             shown-v (shown-fn cur)
             changed? (not (same-fn shown-v before))]

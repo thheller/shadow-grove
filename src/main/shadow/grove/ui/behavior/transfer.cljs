@@ -308,7 +308,10 @@
           (if-not cur
             (if (or mod? (and (not= ev-key " ") (not= ev-key "Enter")) (not (.grab! this k false)))
               false
-              (do (.preventDefault event) true))
+              (do
+                (.preventDefault event)
+                (.cancel-when-focus-leaves! dm k)
+                true))
             (cond
               (= ev-key "Tab")
               (do (.cancel! dm false) true)
@@ -360,11 +363,14 @@
         (let [next-lists (transferred cur-lists k target-list idx)]
           (if (= next-lists cur-lists)
             false
-            (if-not (set-fn next-lists {:reason :imperative :key k :from from :to target-list :index idx})
-              false
-              (do
-                (.say! this :drop k next-lists)
-                true))))))))
+            (dnd/keeping-focus
+              #(get item-els k)
+              (fn []
+                (if-not (set-fn next-lists {:reason :imperative :key k :from from :to target-list :index idx})
+                  false
+                  (do
+                    (.say! this :drop k next-lists)
+                    true))))))))))
 
 (defn create-transfer
   "Creates a `TransferBehavior` moving items within or across named lists (e.g. Kanban columns).

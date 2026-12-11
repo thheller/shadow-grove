@@ -211,9 +211,15 @@
                    (vreset! target nil)
                    (restore-style! "scroll-snap-type"))
          on-rest-ref (volatile! nil)
+         wheel-at (volatile! js/-Infinity)
+         wheel-held? (volatile! false)
+         wheel-holds? (fn []
+                        (let [h (< (- (.now js/performance) @wheel-at) rest-timeout-ms)]
+                          (vreset! wheel-held? h)
+                          h))
          wait-for-rest! (fn []
                           (.clearTimeout view @rest-timer)
-                          (when (or (not supports-scrollend?) (some? @target))
+                          (when (or (not supports-scrollend?) (some? @target) @wheel-held?)
                             (vreset! rest-timer
                               (.setTimeout view (fn [] (when-let [f @on-rest-ref] (f))) rest-timeout-ms))))
          center-on! (fn [idx animate?]
@@ -257,9 +263,16 @@
          on-rest! (fn []
                     (.clearTimeout view @rest-timer)
                     (cond
-                      (some? @target) (arrive!)
+                      (some? @target)
+                      (do
+                        ;; WebKit can drop a smooth scroll started during initial layout; snap to target
+                        (when (>= (js/Math.abs (- (read-scroll) @target)) 1.0)
+                          (write-scroll! @target "instant"))
+                        (arrive!))
+
                       (or (not @scrolling?) (:moved? @drag)) nil
                       @touching? (vreset! rest-missed? true)
+                      (wheel-holds?) (wait-for-rest!)
                       :else (do
                               (vreset! scrolling? false)
                               (paint!)
@@ -285,7 +298,14 @@
          on-scrollend (fn [_]
                         (when (or (nil? @target) (< (js/Math.abs (- (read-scroll) @target)) 1.0))
                           (on-rest!)))
-         interrupt! (fn [_] (vreset! target nil))
+         on-wheel (fn [^js ev]
+                    (let [shifted? (and (.-shiftKey ev) (zero? (.-deltaX ev)))
+                          sideways (if shifted? (.-deltaY ev) (.-deltaX ev))
+                          down (if shifted? 0 (.-deltaY ev))
+                          along-axis? (not (zero? (if vertical? down sideways)))]
+                      (when along-axis?
+                        (vreset! wheel-at (.now js/performance))
+                        (vreset! target nil))))
          on-touchstart (fn [_]
                          (vreset! touching? true)
                          (vreset! rest-missed? false)
@@ -332,13 +352,13 @@
                                             (max 0.0 (max-scroll)))]
                                 (settle-at! (picker-position @centers (+ coast (/ (view-size) 2.0))) ev))))))
          on-pointerdown (fn [^js ev]
+                          (vreset! target nil)
                           (when (and (not= "touch" (.-pointerType ev))
                                      (zero? (.-button ev))
                                      (nil? @drag)
                                      (not (and (identical? (.-target ev) list-el)
                                                (or (> (.-offsetX ev) (.-clientWidth list-el))
                                                    (> (.-offsetY ev) (.-clientHeight list-el))))))
-                            (vreset! target nil)
                             (let [from (along ev)]
                               (vreset! drag {:id (.-pointerId ev)
                                              :from from
@@ -393,7 +413,7 @@
        (center-on! @selected false))
      (paint!)
      (let [offs (cond-> [(dom/on list-el "scroll" on-scroll #js {:passive true})
-                         (dom/on list-el "wheel" interrupt! #js {:passive true})
+                         (dom/on list-el "wheel" on-wheel #js {:passive true})
                          (dom/on list-el "touchstart" on-touchstart #js {:passive true})
                          (dom/on list-el "touchend" on-touchend #js {:passive true})
                          (dom/on list-el "touchcancel" on-touchend #js {:passive true})

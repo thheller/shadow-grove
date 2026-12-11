@@ -25,6 +25,7 @@
                 :close (popup/popup-close-slot)}})"
   (:require
     [shadow.cljs.modern :as modern]
+    [shadow.grove.ui.behavior.focus :as focus]
     [shadow.grove.ui.behavior.layers :as layers]
     [shadow.grove.ui.dom :as dom]
     [shadow.grove.ui.protocols :as p]
@@ -365,7 +366,15 @@
           trap? (.effective-trap? this)
           trig (.trigger-el this)
           env (:env ctx)
-          parent-layer (when trig (layers/find-layer trig env))]
+          parent-layer (if trig
+                         (layers/find-layer trig env)
+                         ;; Triggerless dialog/drawer nests under the topmost open layer containing it
+                         (some (fn [layer]
+                                 (when-let [^js lel (:el layer)]
+                                   (when (and (not (identical? lel el))
+                                              (dom/composed-contains? lel el))
+                                     layer)))
+                           (rseq (layers/active-layers env))))]
       (when (and bd-el (not backdrop-open?))
         (set! backdrop-open? true)
         (.removeAttribute bd-el "hidden")
@@ -412,6 +421,63 @@
                            (not (and t (dom/composed-contains? t next-focus))))
                   (p/-popup-dismiss! this :focus-out {:event e :focus? false}))))
             nil)))
+      (when (:moves-focus? cfg)
+        ;; Recover focus back to the popup content when the focused child inside it is removed/disabled/hidden/inert
+        (let [focused-ref (volatile! nil)
+              recover-timer (volatile! nil)
+              recover! (fn [^js from]
+                         (when-let [t @recover-timer] (js/clearTimeout t))
+                         (vreset! recover-timer
+                           (js/setTimeout
+                             (fn []
+                               (vreset! recover-timer nil)
+                               (let [active (dom/active-element)]
+                                 (when (and (:open? (store/store-get store))
+                                            (.-isConnected el)
+                                            (focus/focus-lost? from el)
+                                            (or (nil? active) (focus/focus-lost? active el)))
+                                   (dom/move-focus! el {:prevent-scroll? true}))))
+                             0)))
+              ^js lost-obs (when (exists? js/MutationObserver)
+                             (let [o (js/MutationObserver.
+                                       (fn [^js records]
+                                         (when-let [^js target @focused-ref]
+                                           (let [around? (some (fn [^js r]
+                                                                 (and (= "attributes" (.-type r))
+                                                                      (not (identical? (.-target r) el))
+                                                                      (dom/composed-contains? (.-target r) target)))
+                                                           (array-seq records))]
+                                             (when (or (not (.-isConnected target))
+                                                       (and around? (focus/focus-lost? target el)))
+                                               (vreset! focused-ref nil)
+                                               (recover! target))))))]
+                               (.observe o el #js {:childList true :subtree true :attributes true})
+                               o))]
+          (let [cur (dom/active-element)]
+            (when (and cur (not (identical? cur el)) (dom/composed-contains? el cur))
+              (vreset! focused-ref cur)))
+          (add-cleanup!
+            (dom/on el "focusin"
+              (fn [^js e]
+                (let [path (when (fn? (.-composedPath e)) (.composedPath e))
+                      t (or (when (and path (pos? (.-length path))) (aget path 0)) (.-target e))]
+                  (when (and t (not (identical? t el)))
+                    (vreset! focused-ref t))))
+              nil))
+          (add-cleanup!
+            (dom/on el "focusout"
+              (fn [^js e]
+                (let [prev @focused-ref]
+                  (vreset! focused-ref nil)
+                  (when (and prev (nil? (.-relatedTarget e)))
+                    (recover! prev))))
+              nil))
+          (add-cleanup!
+            (fn []
+              (when lost-obs (.disconnect lost-obs))
+              (when-let [t @recover-timer]
+                (js/clearTimeout t)
+                (vreset! recover-timer nil))))))
       (when modal?
         (add-cleanup! (layers/lock-scroll!))
         (add-cleanup! (layers/inert-outside! [el bd-el] env)))
@@ -467,8 +533,12 @@
             (layers/animate-out-together! [el bd]
               (fn []
                 (set! stop-exit nil)
+                ;; Hide before leaving Top Layer so elements with CSS display don't flash out of layer
+                (.setAttribute el "hidden" "")
                 (hide-top-layer! el)
-                (hide-top-layer! bd)
+                (when bd
+                  (.setAttribute bd "hidden" "")
+                  (hide-top-layer! bd))
                 (store/store-set! store {:mounted? false}))))))))
 
   p/IOverlay
@@ -478,13 +548,24 @@
   (-open! [_ opts]
     (let [{:keys [reason event trigger payload]
            :or {reason :imperative}} opts
-          req-opener (:opener opts)]
+          req-opener (:opener opts)
+          cur (store/store-get store)
+          prev-trigger (:trigger cur)
+          prev-payload (:payload cur)
+          had-payload? (some? payload)]
       (set! opener (or req-opener (if event (dom/source-of event) :programmatic)))
       (when (some? trigger)
         (store/store-set! store {:trigger trigger}))
-      (when (some? payload)
+      (when had-payload?
         (change-fn :payload payload {:reason reason :event event}))
-      (change-fn :open? true {:reason reason :event event})))
+      (let [opened? (change-fn :open? true {:reason reason :event event})]
+        (when-not opened?
+          (when (some? trigger)
+            (store/store-set! store {:trigger prev-trigger}))
+          (when (and had-payload? (not= (:payload (store/store-get store)) prev-payload))
+            (when-not (change-fn :payload prev-payload {:reason reason :event event})
+              (store/store-set! store {:payload prev-payload}))))
+        opened?)))
 
   (-close! [_ opts]
     (let [{:keys [reason event focus?]

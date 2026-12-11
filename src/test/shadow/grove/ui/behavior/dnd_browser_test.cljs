@@ -159,6 +159,27 @@
       (transfer/transfer-keydown! tf (js/KeyboardEvent. "keydown" #js {:key " " :cancelable true}) :t1)
       (is (= {:todo [:t2] :done [:t1 :t3]} (:lists (store/store-get (:store t-inst)))))
       (is (seq @announced))
+
+      ;; Keyboard reorder cancels when focus moves outside the picked-up item
+      (let [^js outside (js/document.createElement "button")]
+        (.append host outside)
+        (reorder/reorder-keydown! ro (js/KeyboardEvent. "keydown" #js {:key " " :cancelable true}) :a)
+        (is (true? (reorder/reorder-moving? ro (store/store-get (:store r-inst)) :a)))
+        (.dispatchEvent outside (js/FocusEvent. "focusin" #js {:bubbles true}))
+        (is (false? (reorder/reorder-moving? ro (store/store-get (:store r-inst)) :a))
+            "focusing outside cancels keyboard reorder"))
+
+      ;; Tree reorder stops propagation of swallowed keys while a row is picked up
+      (let [bubbled? (atom false)
+            off-doc (dom/on js/document "keydown" (fn [_] (reset! bubbled? true)) nil)]
+        (try
+          (tree-reorder/tree-reorder-keydown! tro (js/KeyboardEvent. "keydown" #js {:key " " :cancelable true}) :y)
+          (let [^js ev (js/KeyboardEvent. "keydown" #js {:key "z" :metaKey true :bubbles true :cancelable true})]
+            (tree-reorder/tree-reorder-keydown! tro ev :y)
+            (is (true? (.-cancelBubble ev)) "swallowed key while picked up calls stopPropagation"))
+          (tree-reorder/tree-reorder-cancel! tro)
+          (finally
+            (when off-doc (off-doc)))))
       (finally
         (dom/set-announcer! nil)
         (doseq [[_ u] r-els] (u))

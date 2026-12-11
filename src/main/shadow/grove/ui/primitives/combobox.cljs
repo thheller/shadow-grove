@@ -109,6 +109,8 @@
   (field ^boolean settle-queued? false)
   (field ^boolean settle-fresh? false)
   (field ^boolean destroyed? false)
+  (field exit-query nil)
+  (field choice-query nil)
 
   (constructor [this ctx]
     (let [st (:store ctx)
@@ -167,6 +169,8 @@
       (set! settle-queued? false)
       (set! settle-fresh? false)
       (set! destroyed? false)
+      (set! exit-query nil)
+      (set! choice-query nil)
       (let [unsub (store/store-subscribe st
                     (fn [{:keys [changed next]}]
                       (when (contains? changed :value)
@@ -194,11 +198,22 @@
             (unsub))))))
 
   Object
-  (filter-query [_]
+  (live-filter-query [_]
     (let [st (store/store-get store)]
       (if (or (:multiple? st) (:dirty? st) (:inline? st))
         (or (:query st) "")
         "")))
+
+  (filter-query [this]
+    (let [st (store/store-get store)]
+      (if (or (:open? st) (not (:mounted? st)) (:inline? st))
+        (do
+          (set! exit-query nil)
+          (.live-filter-query this))
+        (or exit-query
+            (let [q (if (some? choice-query) choice-query (.live-filter-query this))]
+              (set! exit-query q)
+              q)))))
 
   (editable? [_]
     (let [st (store/store-get store)]
@@ -384,24 +399,31 @@
                 (store/store-set! store {:dirty? false})
                 (change-fn :query "" details)))
             (let [lbl (.label-for-value this item-key)]
+              (set! choice-query (.live-filter-query this))
               (set! committing? true)
               (try
                 (when (p/-choose! selection item-key details)
                   (store/store-set! store {:dirty? false})
                   (when (and (not (:inline? st)) (not (:keep-query? opts)) (some? lbl))
                     (change-fn :query lbl details)))
+                (when-not (:inline? st)
+                  (p/-close! popup {:reason :item-select :event event :focus? true}))
                 (finally
-                  (set! committing? false)))
-              (when-not (:inline? st)
-                (p/-close! popup {:reason :item-select :event event :focus? true}))))))))
+                  (set! committing? false)
+                  (set! choice-query nil)))))))))
 
   (set-query! [this q {:keys [event] :as details}]
     (when (.editable? this)
       (let [st (store/store-get store)
-            next-q (or q "")]
+            next-q (or q "")
+            inp (element-fn :input)
+            cel (element-fn :content)
+            ;; An input placed inside the popup content searches the list rather than displaying the value
+            searches-in-popup? (and inp cel (dom/composed-contains? cel inp))]
         (store/store-set! store {:dirty? true})
         (change-fn :query next-q details)
         (when (and (not (:multiple? st))
+                   (not searches-in-popup?)
                    (= "" next-q)
                    (some? (:value st)))
           (change-fn :value nil {:reason :input-change :event event}))
@@ -794,7 +816,7 @@
                             (when-not (or (= "touch" (.-pointerType e))
                                           (:disabled? (store/store-get store))
                                           (:disabled? props))
-                              (p/-highlight! api key)))}
+                              (listbox/without-scroll #(p/-highlight! api key))))}
        :press (fn [{:keys [api key props store]} event]
                 (when-not (or (:disabled? (store/store-get store)) (:disabled? props))
                   (.select-item! ^ComboboxController api key {:reason :item-press :event event})))
@@ -827,7 +849,7 @@
             :pointerenter (fn [^js e {:keys [api store]}]
                             (when-not (or (= "touch" (.-pointerType e))
                                           (:disabled? (store/store-get store)))
-                              (p/-highlight! api create-key)))}
+                              (listbox/without-scroll #(p/-highlight! api create-key))))}
        :press (fn [{:keys [api]} event]
                 (.trigger-create! ^ComboboxController api {:reason :item-press :event event}))
        :bind (fn [_ {:keys [api key] :as part}]

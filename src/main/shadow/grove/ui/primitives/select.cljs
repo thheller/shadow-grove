@@ -526,9 +526,11 @@
        :on {:mousedown (fn [^js e _]
                          ;; Prevent stealing focus from search :input or :list on click
                          (.preventDefault e))
-            :pointerenter (fn [_ {:keys [api key props store]}]
-                            (when-not (or (:disabled? (store/store-get store)) (:disabled? props))
-                              (p/-highlight! api key)))}
+            :pointerenter (fn [^js e {:keys [api key props store]}]
+                            (when-not (or (= "touch" (.-pointerType e))
+                                          (:disabled? (store/store-get store))
+                                          (:disabled? props))
+                              (listbox/without-scroll #(p/-highlight! api key))))}
        :press (fn [{:keys [api key props store]} ^js event]
                 (when-not (or (:disabled? (store/store-get store)) (:disabled? props))
                   (let [^SelectController ctrl api]

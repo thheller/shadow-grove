@@ -106,6 +106,7 @@
   (field fields)
   (field own-items)
   (field external-els)
+  (field external-keys)
   (field ^boolean check-queued? false)
   (field ^boolean destroyed? false)
 
@@ -119,7 +120,8 @@
       (set! props-fn (:props init-ctx))
       (set! fields (js/WeakMap.))
       (set! own-items (js/WeakMap.))
-      (set! external-els (js/WeakSet.))
+      (set! external-els (js/Map.))
+      (set! external-keys {})
       (set! check-queued? false)
       (set! destroyed? false)
       (set! roving
@@ -152,10 +154,11 @@
         (store/store-set! store {:elements (assoc els k kind)}))))
 
   (is-stop? [_ state rk disabled? focusable?]
-    (= "0" (p/-roving-tab-index roving state
-             {:key rk
-              :props {:disabled-fn (constantly disabled?)
-                      :focusable-fn (constantly focusable?)}})))
+    (let [effective-rk (get external-keys rk rk)]
+      (= "0" (p/-roving-tab-index roving state
+               {:key effective-rk
+                :props {:disabled-fn (constantly disabled?)
+                        :focusable-fn (constantly focusable?)}}))))
 
   (move! [this ^js event ^js el]
     (let [keeps-fn (when el (.get fields el))]
@@ -177,8 +180,9 @@
           foc-fn (fn [] (item-focusable? (store/store-get store) (cur-props)))
           join-fn (fn []
                     (p/-roving-bind roving el {:key rk :props {:disabled-fn dis-fn :focusable-fn foc-fn}}))
-          rec (volatile! {:join join-fn :leave nil})]
-      (when-not (.has external-els el)
+          rec (volatile! {:rk rk :join join-fn :leave nil})]
+      (if (.has external-els el)
+        (set! external-keys (assoc external-keys rk (.get external-els el)))
         (vswap! rec assoc :leave (join-fn)))
       (.set own-items el rec)
       (when (fn? keeps-fn)
@@ -210,7 +214,8 @@
           (when-let [leave (:leave @rec)]
             (leave))
           (when (identical? (.get own-items el) rec)
-            (.delete own-items el))
+            (.delete own-items el)
+            (set! external-keys (dissoc external-keys rk)))
           (when (identical? (.get fields el) keeps-fn)
             (.delete fields el))
           (doseq [off offs] (when off (off)))))))
@@ -226,21 +231,25 @@
   p/IRovingScope
   (-scope-register! [_ ^js el item]
     ;; If a toggle/external primitive shares an element with a toolbar slot,
-    ;; suspend the toolbar slot's own roving entry while the external primitive is bound.
-    (when-let [own (.get own-items el)]
-      (when-let [lv (:leave @own)]
-        (lv)
-        (vswap! own assoc :leave nil)))
-    (.add external-els el)
-    (let [leave (p/-roving-bind roving el {:key (:key item)
-                                           :props {:disabled-fn (:disabled-fn item)
-                                                   :focusable-fn (or (:focusable-fn item) (constantly true))}})]
-      (fn []
-        (when leave (leave))
-        (.delete external-els el)
-        (when-let [own (.get own-items el)]
-          (when (and (nil? (:leave @own)) (fn? (:join @own)))
-            (vswap! own assoc :leave ((:join @own))))))))
+    ;; suspend the toolbar slot's own roving entry and mirror the toggle's stop key
+    ;; so both channels agree on tabindex="0"/"-1".
+    (let [ext-key (:key item)]
+      (when-let [own (.get own-items el)]
+        (when-let [lv (:leave @own)]
+          (lv)
+          (vswap! own assoc :leave nil))
+        (set! external-keys (assoc external-keys (:rk @own) ext-key)))
+      (.set external-els el ext-key)
+      (let [leave (p/-roving-bind roving el {:key ext-key
+                                             :props {:disabled-fn (:disabled-fn item)
+                                                     :focusable-fn (or (:focusable-fn item) (constantly true))}})]
+        (fn []
+          (when leave (leave))
+          (.delete external-els el)
+          (when-let [own (.get own-items el)]
+            (set! external-keys (dissoc external-keys (:rk @own)))
+            (when (and (nil? (:leave @own)) (fn? (:join @own)))
+              (vswap! own assoc :leave ((:join @own)))))))))
 
   (-scope-claim! [_ item]
     (= "0" (p/-roving-tab-index roving (store/store-get store)

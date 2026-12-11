@@ -222,7 +222,7 @@
       (if (and el (.-isConnected el))
         (do
           (set! pending nil)
-          (when (not (identical? (.-activeElement (.-ownerDocument el)) el))
+          (when (not (identical? (dom/active-element) el))
             (dom/move-focus! el {:prevent-scroll? false})))
         (set! pending cell))))
 
@@ -349,6 +349,8 @@
 
   (bind [this ^js el part]
     (.set bound el part)
+    (when (identical? (.innermost this (dom/active-element)) el)
+      (set! holder el))
     (let [on-focusin (fn [^js ev]
                        (when (identical? (.innermost this (.-target ev)) el)
                          (set! holder el)))
@@ -357,7 +359,7 @@
                           (fn []
                             (when (and (identical? holder el)
                                        (.-isConnected el)
-                                       (not (.contains el (.-activeElement (.-ownerDocument el)))))
+                                       (not (dom/composed-contains? el (dom/active-element))))
                               (set! holder nil)))))
           off-in (dom/on el "focusin" on-focusin nil)
           off-out (dom/on el "focusout" on-focusout nil)]
@@ -366,8 +368,8 @@
         (when off-out (off-out))
         (.delete bound el)
         (let [^js doc (or (.-ownerDocument el) (when (exists? js/document) js/document))
-              ^js active (when doc (.-activeElement doc))
-              held? (or (and active (.contains el active))
+              ^js active (dom/active-element)
+              held? (or (and active (dom/composed-contains? el active))
                         (and (identical? holder el)
                              (or (nil? active) (identical? active (.-body doc)))))]
           (when (identical? holder el)
@@ -376,11 +378,13 @@
             (let [lost {:key (:key part) :props (:props part) :el el}]
               (js/queueMicrotask
                 (fn []
-                  (let [^js now (when doc (.-activeElement doc))]
-                    (when-not (and now
-                                   (not (identical? now (.-body doc)))
-                                   (.-isConnected now)
-                                   (not (.contains el now)))
+                  (let [^js now (dom/active-element)]
+                    ;; If the same element bound again in this update and still holds focus, keep it
+                    (when-not (or (and (.has bound el) (dom/composed-contains? el now))
+                                  (and now
+                                       (not (identical? now (.-body doc)))
+                                       (.-isConnected now)
+                                       (not (dom/composed-contains? el now))))
                       (when-let [^js target (when (fn? fallback-fn) (fallback-fn lost))]
                         (when (.-isConnected target)
                           (dom/move-focus! target {:prevent-scroll? true}))))))))))))))
@@ -398,14 +402,19 @@
 ;; 4. Keep Focus & Press Keeps Focus
 ;; ============================================================================
 
-(defn focus-lost? [^js active ^js el]
-  (let [^js doc (.-ownerDocument el)]
-    (boolean
-      (or (identical? active (.-body doc))
-          (not (.-isConnected active))
-          (and (fn? (.-matches active)) (.matches active ":disabled"))
-          (some? (.closest active "[inert]"))
-          (.contains active el)))))
+(defn focus-lost?
+  ([^js active] (focus-lost? active nil))
+  ([^js active ^js el]
+   (if-not active
+     true
+     (let [^js doc (.-ownerDocument active)]
+       (boolean
+         (or (and doc (identical? active (.-body doc)))
+             (not (.-isConnected active))
+             (and (fn? (.-matches active)) (.matches active ":disabled"))
+             (some? (.closest active "[inert]"))
+             (not (dom/el-rendered? active))
+             (and el (not (identical? active el)) (.contains active el))))))))
 
 (defn keep-focus!
   "Preserves focus on the element returned by `(element-fn)` across a DOM move/re-render
@@ -413,8 +422,7 @@
   [element-fn]
   (let [restore! (fn []
                    (when-let [^js el (element-fn)]
-                     (let [^js doc (.-ownerDocument el)
-                           ^js active (when doc (.-activeElement doc))]
+                     (let [^js active (dom/active-element)]
                        (when (and (not (identical? active el))
                                   (or (nil? active) (focus-lost? active el)))
                          (.focus el)))))]

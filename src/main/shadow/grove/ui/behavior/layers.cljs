@@ -34,6 +34,8 @@
 (defn- make-layer-realm []
   (atom {:stack []
          :persistent #{}
+         :on-top #{}
+         :idle-fns {}
          :next-order 0
          :listening-count 0
          :stop-listeners nil}))
@@ -118,13 +120,33 @@
           (if is-active?
             (if (inside-layer-tree-in? realm layer target event)
               {:dismissed dismissed :consume? consume?}
-              (let [consume' (or consume? (boolean (:modal? layer)))
-                    dismissed' (conj dismissed layer)]
-                (if (:shield? layer)
-                  {:dismissed dismissed' :consume? consume'}
-                  (recur (next layers) dismissed' consume'))))
+              (if (and (:shield? layer) consume?)
+                ;; A press a popup above already consumed never reaches a modal shield beneath.
+                {:dismissed dismissed :consume? consume?}
+                (let [consume' (or consume? (boolean (:modal? layer)))
+                      dismissed' (conj dismissed layer)]
+                  (if (:shield? layer)
+                    {:dismissed dismissed' :consume? consume'}
+                    (recur (next layers) dismissed' consume')))))
             (recur (next layers) dismissed consume?)))
         {:dismissed dismissed :consume? consume?}))))
+
+(defn- escape-target-in [realm]
+  (some (fn [layer]
+          (let [takes (:takes-escape? layer)]
+            (when (or (nil? takes) (not= false (takes)))
+              layer)))
+    (rseq (active-layers-in realm))))
+
+(defn escapes-layer-above?
+  "True when Escape would go to an active layer opened after `order`."
+  ([order] (escapes-layer-above? order nil))
+  ([order target]
+   (let [realm (resolve-realm target)
+         top (escape-target-in realm)]
+     (boolean (and top
+                   (:on-escape top)
+                   (> (or (:order top) 0) order))))))
 
 (defn install-global-listeners! [realm]
   (if-not (and (exists? js/window) (exists? js/document))
@@ -204,7 +226,7 @@
                     (when (and (= "Escape" (.-key e))
                                (not (.-defaultPrevented e))
                                (not (dom/is-composing? e)))
-                      (when-let [top (peek (active-layers-in realm))]
+                      (when-let [top (escape-target-in realm)]
                         (when-let [on-esc (:on-escape top)]
                           (on-esc e)))))
                   nil)
@@ -302,27 +324,42 @@
               (.hidePopover el))
             (catch :default _)))))))
 
+(defn- show-persistent-again! [^js el]
+  (when (and el (.-isConnected el) (dom/supports-top-layer?))
+    (let [focused (dom/active-element)]
+      (try
+        (when (.matches el ":popover-open")
+          (.hidePopover el))
+        (.showPopover el)
+        (catch :default _))
+      (when (and focused (not (identical? focused (dom/active-element))))
+        (dom/restore-focus! focused)))))
+
 (defn raise-persistent-layers!
-  "Re-shows connected persistent top-layer elements (e.g. Toasts) so they always render above new popovers."
+  "Re-shows connected non-idle persistent top-layer elements (e.g. Toasts) so they render above new popovers.
+   Persistent layers registered with `:keep-on-top? true` are always raised last so they stay topmost."
   ([] (raise-persistent-layers! nil))
   ([target]
-   (let [realm (resolve-realm target)]
-     (doseq [^js el (:persistent @realm)]
-       (when (and el (.-isConnected el) (dom/supports-top-layer?))
-         (let [focused (dom/active-element)]
-           (try
-             (when (.matches el ":popover-open")
-               (.hidePopover el))
-             (.showPopover el)
-             (catch :default _))
-           (when (and focused (not (identical? focused (dom/active-element))))
-             (dom/restore-focus! focused))))))))
+   (let [{:keys [persistent on-top idle-fns]} @(resolve-realm target)
+         active-p (filterv (fn [^js el]
+                             (let [idle-fn (get idle-fns el)]
+                               (not (and (fn? idle-fn) (idle-fn)))))
+                    persistent)
+         ordered (into (filterv #(not (contains? on-top %)) active-p)
+                   (filter #(contains? on-top %))
+                   active-p)]
+     (doseq [^js el ordered]
+       (show-persistent-again! el)))))
 
 (defn bind-persistent-layer!
   "Promotes and registers a top-layer persistent overlay (like a Toast host) that stays interactive
-   above modal dialogs and is exempt from outside-press dismissal and background inerting."
-  ([^js el] (bind-persistent-layer! el nil))
-  ([^js el target]
+   above modal dialogs and is exempt from outside-press dismissal and background inerting.
+   Optional 3rd arg `opts`:
+     :keep-on-top? - keep this layer above other persistent layers (e.g. toasts)
+     :idle?        - (fn [] bool) when true, skip raising this layer when other popups open"
+  ([^js el] (bind-persistent-layer! el nil nil))
+  ([^js el target] (bind-persistent-layer! el target nil))
+  ([^js el target {:keys [keep-on-top? idle?]}]
    (when el
      (let [realm (resolve-realm target)]
        (when (dom/supports-top-layer?)
@@ -332,9 +369,26 @@
              (when-not (.matches el ":popover-open")
                (.showPopover el))
              (catch :default _))))
-       (swap! realm update :persistent conj el)
+       (swap! realm
+         (fn [r]
+           (cond-> (update r :persistent conj el)
+             keep-on-top? (update :on-top conj el)
+             (fn? idle?) (assoc-in [:idle-fns el] idle?))))
+       ;; If another persistent layer mounted below a keep-on-top layer, keep on-top layers above it
+       (when-not keep-on-top?
+         (let [{:keys [persistent on-top idle-fns]} @realm]
+           (doseq [^js top-el on-top]
+             (when (and (contains? persistent top-el)
+                        (let [idle-fn (get idle-fns top-el)]
+                          (not (and (fn? idle-fn) (idle-fn)))))
+               (show-persistent-again! top-el)))))
        (fn []
-         (swap! realm update :persistent disj el)
+         (swap! realm
+           (fn [r]
+             (-> r
+                 (update :persistent disj el)
+                 (update :on-top disj el)
+                 (update :idle-fns dissoc el))))
          (when (and (dom/supports-top-layer?) (.-isConnected el))
            (try
              (when (.matches el ":popover-open")
@@ -348,14 +402,19 @@
 (defonce inert-counts (js/WeakMap.))
 
 (def live-region-selector
-  "[aria-live]:not([aria-live='off']):not([data-slot='carousel-content']),[role='status'],[role='alert'],[role='log'],output")
+  (str "[aria-live]:not([aria-live='off']):not([data-slot='carousel-content']):not([data-slot='calendar-heading']),"
+       "[role='status']:not([aria-live='off']),"
+       "[role='alert']:not([aria-live='off']),"
+       "[role='log']:not([aria-live='off']),"
+       "output:not([aria-live='off'])"))
 
 (defn live-region? [^js el]
   (let [al (.getAttribute el "aria-live")
         role (.getAttribute el "role")]
-    (or (contains? #{"polite" "assertive"} al)
-        (contains? #{"alert" "status" "log"} role)
-        (= "output" (.-localName el)))))
+    (and (not= "off" al)
+         (or (contains? #{"polite" "assertive"} al)
+             (contains? #{"alert" "status" "log"} role)
+             (= "output" (.-localName el))))))
 
 (defn parent-of [^js node]
   (when node
@@ -670,26 +729,42 @@
 ;; 4. Presence Transitions & Collapsible Panel Motion
 ;; ============================================================================
 
-(defn when-animations-finished! [^js el done-fn]
-  (let [finished? (volatile! false)
-        timer (volatile! nil)
-        finish! (fn []
-                  (when-not @finished?
-                    (vreset! finished? true)
-                    (when-let [t @timer] (js/clearTimeout t))
-                    (done-fn)))
-        anims (if (and el (fn? (.-getAnimations el)))
-                (array-seq (.getAnimations el #js {:subtree true}))
-                [])]
-    (if (empty? anims)
-      (do (finish!) (fn []))
-      (do
-        (vreset! timer (js/setTimeout finish! 600))
-        (-> (js/Promise.allSettled (clj->js (mapv #(.-finished ^js %) anims)))
-            (.then (fn [_] (finish!))))
-        (fn []
-          (vreset! finished? true)
-          (when-let [t @timer] (js/clearTimeout t)))))))
+(defn- animation-on-clock? [^js anim]
+  (let [tl (.-timeline anim)]
+    (or (nil? tl) (not (js-in "source" tl)))))
+
+(defn- animation-starts-now? [^js anim]
+  (and (animation-on-clock? anim)
+       (not= "paused" (.-playState anim))
+       (or (true? (.-pending anim))
+           (not (number? (.-startTime anim)))
+           (let [tl (.-timeline anim)
+                 ct (when tl (.-currentTime tl))]
+             (>= (.-startTime anim) (if (number? ct) ct js/Infinity))))))
+
+(defn when-animations-finished!
+  ([^js el done-fn] (when-animations-finished! el done-fn animation-on-clock?))
+  ([^js el done-fn holds-pred]
+   (let [finished? (volatile! false)
+         timer (volatile! nil)
+         finish! (fn []
+                   (when-not @finished?
+                     (vreset! finished? true)
+                     (when-let [t @timer] (js/clearTimeout t))
+                     (done-fn)))
+         raw-anims (if (and el (fn? (.-getAnimations el)))
+                     (array-seq (.getAnimations el #js {:subtree true}))
+                     [])
+         anims (if holds-pred (filterv holds-pred raw-anims) (vec raw-anims))]
+     (if (empty? anims)
+       (do (finish!) (fn []))
+       (do
+         (vreset! timer (js/setTimeout finish! 600))
+         (-> (js/Promise.allSettled (clj->js (mapv #(.-finished ^js %) anims)))
+             (.then (fn [_] (finish!))))
+         (fn []
+           (vreset! finished? true)
+           (when-let [t @timer] (js/clearTimeout t))))))))
 
 (defn animate-in!
   "Sets `data-starting-style` for one animation frame so CSS transitions animate cleanly from entry styles."
@@ -726,7 +801,8 @@
           stop-wait (when-animations-finished! el
                       (fn []
                         (on-done)
-                        (js/requestAnimationFrame cleanup-attrs!)))]
+                        (js/requestAnimationFrame cleanup-attrs!))
+                      animation-starts-now?)]
       (fn []
         (stop-wait)
         (cleanup-attrs!)))))
@@ -769,8 +845,10 @@
    Returns a cleanup function with a `.check` method (or call `check-findable!`)."
   [^js el {:keys [shown? findable? reveal!]}]
   (let [keep! (fn []
-                (when-not (shown?)
-                  (let [cur (.getAttribute el "hidden")]
+                (let [cur (.getAttribute el "hidden")]
+                  (if (shown?)
+                    (when (= cur "until-found")
+                      (.removeAttribute el "hidden"))
                     (if (findable?)
                       (when (not= cur "until-found")
                         (.setAttribute el "hidden" "until-found"))

@@ -386,8 +386,14 @@
                             (let [^ToastViewportController ctrl api]
                               (.remove-pause! ctrl :hover)))
             :focusin (fn [_ {:keys [api]}]
-                       (let [^ToastViewportController ctrl api]
-                         (.add-pause! ctrl :focus)))
+                       ;; Only pause timers on keyboard/virtual focus; pointer clicks on toast buttons
+                       ;; shouldn't leave timers frozen after the pointer moves away.
+                       (let [src (dom/current-source)]
+                         (when (or (dom/focus-from-keyboard?)
+                                   (= src :keyboard)
+                                   (= src :virtual))
+                           (let [^ToastViewportController ctrl api]
+                             (.add-pause! ctrl :focus)))))
             :focusout (fn [^js event {:keys [api el]}]
                         (let [next-target (.-relatedTarget event)]
                           (when-not (and el next-target (dom/composed-contains? el next-target))
@@ -395,7 +401,11 @@
                               (.remove-pause! ctrl :focus)))))}
        :bind (fn [el {:keys [api]}]
                (let [^ToastViewportController ctrl api
-                     stop-layer (layers/bind-persistent-layer! el (.-env ctrl))
+                     stop-layer (layers/bind-persistent-layer! el (.-env ctrl)
+                                  {:keep-on-top? true
+                                   :idle? (fn []
+                                            (let [^ToastManager mgr (.manager ctrl)]
+                                              (or (nil? mgr) (empty? (.-items mgr)))))})
                      sync-vis! (fn []
                                  (if (.-hidden js/document)
                                    (.add-pause! ctrl :hidden)

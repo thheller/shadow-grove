@@ -622,3 +622,52 @@
            (is (= #{:first :second :a :b}
                   (set (keep (fn [[op tag]] (when (= op :unmount) tag)) @log-atom)))
                "unmounting component runs every :ui/bind and :ui/binds cleanup"))]))))
+
+(deftest button-type-strip-link-role-and-aria-label-precedence-test
+  (let [^js host (js/document.createElement "div")
+        ^js div-el (js/document.createElement "div")
+        ^js btn-el (js/document.createElement "button")
+        ^js link-role-el (js/document.createElement "span")
+        ^js labeled-el (js/document.createElement "div")]
+    (.setAttribute link-role-el "role" "link")
+    (.setAttribute labeled-el "aria-label" "Explicit author label")
+    (.append host div-el btn-el link-role-el labeled-el)
+    (.append (.-body js/document) host)
+    (try
+      ;; 1. Button :type is stripped from non-button elements (<div>), preserved on <button>
+      (dom/apply-attrs! div-el {:type "button" :role "button"} :ch1)
+      (dom/apply-attrs! btn-el {:type "button"} :ch1)
+      (is (nil? (.getAttribute div-el "type")) "type=button dropped from <div>")
+      (is (= "button" (.getAttribute btn-el "type")) "type=button preserved on <button>")
+
+      ;; 2. [role=link] without href classifies as :link (not :other)
+      (is (= :link (dom/button-element link-role-el)))
+
+      ;; 3. Author aria-label supersedes primitive-generated aria-labelledby
+      (dom/apply-attrs! labeled-el {:aria-labelledby "dialog-1-title" :role "dialog"} :ch1)
+      (is (= "Explicit author label" (.getAttribute labeled-el "aria-label")))
+      (is (nil? (.getAttribute labeled-el "aria-labelledby"))
+          "generated aria-labelledby suppressed when element has non-blank authored aria-label")
+
+      ;; 4. Non-native :press ignores child keydown and repeated Enter, synthesizes click with :keyboard source
+      (let [presses (atom [])
+            ^js child-inp (js/document.createElement "input")]
+        (.append div-el child-inp)
+        (let [off (ui/attach-press-listeners! div-el
+                    (fn [^js e]
+                      (swap! presses conj (dom/source-of e))))]
+          ;; Enter inside child <input> does not fire parent's :press
+          (.dispatchEvent child-inp (js/KeyboardEvent. "keydown" #js {:key "Enter" :bubbles true :cancelable true}))
+          (is (empty? @presses) "child input Enter must not trigger parent non-native :press")
+          ;; Repeated Enter ignored
+          (.dispatchEvent div-el (js/KeyboardEvent. "keydown" #js {:key "Enter" :repeat true :bubbles true :cancelable true}))
+          (is (empty? @presses) "repeated Enter ignored")
+          ;; Non-repeated Enter synthesizes click with :keyboard source
+          (.dispatchEvent div-el (js/KeyboardEvent. "keydown" #js {:key "Enter" :bubbles true :cancelable true}))
+          (is (= [:keyboard] @presses))
+          (off)))
+      (finally
+        (dom/release-attrs! div-el :ch1)
+        (dom/release-attrs! btn-el :ch1)
+        (dom/release-attrs! labeled-el :ch1)
+        (.remove host)))))
