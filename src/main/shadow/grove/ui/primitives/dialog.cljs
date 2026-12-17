@@ -33,6 +33,12 @@
    Events: `::dialog/open-change`, `::dialog/payload-change` (`{:value :reason :source}`),
    `::dialog/dismiss-attempt` (`{:reason}` when `:dismissible? false`).
 
+   Mobile / iOS WebKit note: avoid CSS `opacity`/`transform` enter transitions on `:content`
+   for full-screen mobile sheets that auto-focus an `<input>` on open—running a composited
+   transition while the iOS virtual keyboard opens and resizes the viewport corrupts WebKit's
+   nested `WKChildScrollView` hit-test geometry (scrolling inside inner `overflow-y: auto`
+   containers stops working in the upper viewport). Use `transition: none` on small screens.
+
    Example:
    ```clojure
    (defc confirm-dialog []

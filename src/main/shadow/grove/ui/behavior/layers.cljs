@@ -509,34 +509,87 @@
                     (set! (.-inert el) false))
                 (.set inert-counts el (dec cur)))))))))))
 
-(defonce scroll-lock-state (atom {:count 0 :prev-overflow nil :prev-padding-right nil}))
+(defonce scroll-lock-state (atom {:count 0}))
 
 (defn lock-scroll!
-  "Ref-counted body scroll lock compensating for scrollbar width when needed."
-  []
-  (let [body (.-body js/document)
-        doc-el (.-documentElement js/document)]
-    (when body
-      (swap! scroll-lock-state
-        (fn [{:keys [count] :as st}]
-          (if (zero? count)
-            (let [prev-ov (.. body -style -overflow)
-                  prev-pr (.. body -style -paddingRight)
-                  gutter (.. (js/getComputedStyle doc-el) (getPropertyValue "scrollbar-gutter"))
-                  sb-w (- (.-innerWidth js/window) (.-clientWidth doc-el))]
-              (set! (.. body -style -overflow) "hidden")
-              (when (and (pos? sb-w) (not (re-find #"stable" (or gutter ""))))
-                (set! (.. body -style -paddingRight) (str sb-w "px")))
-              {:count 1 :prev-overflow prev-ov :prev-padding-right prev-pr})
-            (update st :count inc))))
-      (fn []
-        (swap! scroll-lock-state
-          (fn [{:keys [count prev-overflow prev-padding-right] :as st}]
-            (let [next-c (max 0 (dec count))]
-              (when (zero? next-c)
-                (set! (.. body -style -overflow) (or prev-overflow ""))
-                (set! (.. body -style -paddingRight) (or prev-padding-right "")))
-              (assoc st :count next-c))))))))
+  "Ref-counted body scroll lock compensating for scrollbar width when needed.
+   On iOS WebKit, locks `html` and fixes `body` at `-scrollY` so `window.scrollY` cannot scroll
+   behind modal overlays when the virtual keyboard opens, restoring `scrollY` on release."
+  ([] (lock-scroll! nil))
+  ([{:keys [ios?]}]
+   (let [body (.-body js/document)
+         doc-el (.-documentElement js/document)
+         use-ios? (if (some? ios?) (boolean ios?) (dom/is-ios?))]
+     (if-not (and body doc-el)
+       (fn [])
+       (let [released? (volatile! false)]
+         (swap! scroll-lock-state
+           (fn [{:keys [count] :as st}]
+             (if (zero? count)
+               (let [bs (.-style body)
+                     hs (.-style doc-el)
+                     prev-ov (.-overflow bs)
+                     prev-pr (.-paddingRight bs)]
+                 (if use-ios?
+                   (let [scroll-y (.-scrollY js/window)
+                         prev {:count 1
+                               :ios? true
+                               :scroll-y scroll-y
+                               :prev-overflow prev-ov
+                               :prev-padding-right prev-pr
+                               :prev-html-height (.-height hs)
+                               :prev-html-overflow (.-overflow hs)
+                               :prev-html-overscroll (.-overscrollBehavior hs)
+                               :prev-body-position (.-position bs)
+                               :prev-body-top (.-top bs)
+                               :prev-body-left (.-left bs)
+                               :prev-body-right (.-right bs)}]
+                     (set! (.-height hs) "100%")
+                     (set! (.-overflow hs) "hidden")
+                     (set! (.-overscrollBehavior hs) "none")
+                     (set! (.-overflow bs) "hidden")
+                     (set! (.-position bs) "fixed")
+                     (set! (.-top bs) (str (- scroll-y) "px"))
+                     (set! (.-left bs) "0")
+                     (set! (.-right bs) "0")
+                     (js/window.scrollTo 0 0)
+                     prev)
+                   (let [gutter (.. (js/getComputedStyle doc-el) (getPropertyValue "scrollbar-gutter"))
+                         sb-w (- (.-innerWidth js/window) (.-clientWidth doc-el))]
+                     (set! (.-overflow bs) "hidden")
+                     (when (and (pos? sb-w) (not (re-find #"stable" (or gutter ""))))
+                       (set! (.-paddingRight bs) (str sb-w "px")))
+                     {:count 1
+                      :ios? false
+                      :prev-overflow prev-ov
+                      :prev-padding-right prev-pr})))
+               (update st :count inc))))
+         (fn []
+           (when-not @released?
+             (vreset! released? true)
+             (let [restore-y (volatile! nil)]
+               (swap! scroll-lock-state
+                 (fn [{:keys [count ios? scroll-y prev-overflow prev-padding-right
+                              prev-html-height prev-html-overflow prev-html-overscroll
+                              prev-body-position prev-body-top prev-body-left prev-body-right] :as st}]
+                   (let [next-c (max 0 (dec count))]
+                     (when (zero? next-c)
+                       (let [bs (.-style body)
+                             hs (.-style doc-el)]
+                         (set! (.-overflow bs) (or prev-overflow ""))
+                         (set! (.-paddingRight bs) (or prev-padding-right ""))
+                         (when ios?
+                           (set! (.-height hs) (or prev-html-height ""))
+                           (set! (.-overflow hs) (or prev-html-overflow ""))
+                           (set! (.-overscrollBehavior hs) (or prev-html-overscroll ""))
+                           (set! (.-position bs) (or prev-body-position ""))
+                           (set! (.-top bs) (or prev-body-top ""))
+                           (set! (.-left bs) (or prev-body-left ""))
+                           (set! (.-right bs) (or prev-body-right ""))
+                           (vreset! restore-y scroll-y))))
+                     (assoc st :count next-c))))
+               (when-some [y @restore-y]
+                 (js/window.scrollTo 0 y))))))))))
 
 ;; ============================================================================
 ;; 3. Live Anchor Positioning

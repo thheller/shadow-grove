@@ -45,6 +45,15 @@
          (string? (.-userAgent js/navigator))
          (re-find #"(?i)android" (.-userAgent js/navigator)))))
 
+(defn is-ios? []
+  (boolean
+    (and (exists? js/navigator)
+         (let [ua (or (.-userAgent js/navigator) "")
+               plat (or (.-platform js/navigator) "")
+               touch-pts (or (.-maxTouchPoints js/navigator) 0)]
+           (or (re-find #"iPhone|iPad|iPod" ua)
+               (and (= "MacIntel" plat) (> touch-pts 1)))))))
+
 (defn css-supports?
   "Safely checks `CSS.supports(prop, value)` even in environments where `CSS` or `CSS.supports` is absent."
   [prop value]

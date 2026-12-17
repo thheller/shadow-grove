@@ -8,6 +8,7 @@
     [shadow.grove.ui.test-helpers :refer (wait-ms mount-test! run-steps! dispatch-key!)]
     [shadow.grove.ui.behavior.async-options :as async-options]
     [shadow.grove.ui.behavior.inline-edit :as inline-edit]
+    [shadow.grove.ui.behavior.layers :as layers]
     [shadow.grove.ui.behavior.mobile :as mobile]
     [shadow.grove.ui.behavior.preferences :as prefs]
     [shadow.grove.ui.behavior.scroll-picker :as scroll-picker]
@@ -261,3 +262,23 @@
            (is (nil? (.-resizes ^js @virt-ref)) "IRefDestroy disconnected virtualizer ResizeObserver")
            (is (nil? (.-scroller ^js @virt-ref)) "unmount cleaned up :ui/bind on Virtualizer")
            (is (nil? (.-scroller ^js @stb-ref)) "unmount cleaned up :ui/bind on StickToBottom"))]))))
+
+(deftest ios-scroll-lock-test
+  (let [doc-el (.-documentElement js/document)
+        body (.-body js/document)
+        ;; iOS scroll lock fixes body & locks html, ref-counts, and is idempotent on double release
+        unlock-1 (layers/lock-scroll! {:ios? true})
+        unlock-2 (layers/lock-scroll! {:ios? true})]
+    (is (= "hidden" (.. doc-el -style -overflow)))
+    (is (= "100%" (.. doc-el -style -height)))
+    (is (= "none" (.. doc-el -style -overscrollBehavior)))
+    (is (= "fixed" (.. body -style -position)))
+    (is (= "hidden" (.. body -style -overflow)))
+    (unlock-1)
+    (unlock-1) ;; double-call must not underflow ref-count
+    (is (= "fixed" (.. body -style -position)) "second lock still active after duplicate release of first")
+    (unlock-2)
+    (is (= "" (.. doc-el -style -overflow)))
+    (is (= "" (.. doc-el -style -height)))
+    (is (= "" (.. body -style -position)))
+    (is (= "" (.. body -style -overflow)))))
